@@ -64,6 +64,7 @@ Menyoo menu -> **Plugins -> Speedometer**:
 |---|---|
 | Smooth overlay window | On = anti-aliased overlay window. Off = the built-in blocky Menyoo overlay (works in exclusive fullscreen) |
 | Dial skin (PNG face + needle) | On = PNG dial for the Most Wanted style. Off = vector dial |
+| Dial skin 0-8 | 0 default (white face, red needle), 1-7 the colour-theme skins, 8 your own `speedo_face.png` / `speedo_needle.png`. **Remembered between sessions** |
 | Show speedometer | Master on/off |
 | Hide in pause menu / phone | On (default) = hidden while the pause menu / map / phone / phone camera is open |
 | Only show in vehicle | On = only while driving (default). Off = also on foot |
@@ -79,16 +80,12 @@ Menyoo menu -> **Plugins -> Speedometer**:
 | Reset layout | Position, offsets, size, opacity, theme and skin back to defaults |
 | Real gear / RPM (experimental) | Read the vehicle's transmission data. Off = simulated gear and RPM |
 
-## Custom skins
-The Most Wanted dial uses a **white face and red needle** by default (embedded in the DLL).
-To use another look, copy a pair from [`skins/`](skins) into `menyooStuff\plugins\` and rename them:
-
-```
-speedo_face_<theme>.png    ->  speedo_face.png
-speedo_needle_<theme>.png  ->  speedo_needle.png
-```
-Themes: `cyan-magenta`, `orange-red`, `green-yellow`, `blue-cyan`, `purple-pink`, `red`, `white`.
-Files are read when the plugin loads, so use **Reload Plugins** (or restart) after changing them. Delete the two files to return to the defaults.
+## Skins
+The Most Wanted dial has nine skins, selectable in the menu (**Dial skin 0-8**) and remembered in `speedo.ini`:
+`0` default (white face + red needle), `1-7` cyan-magenta, orange-red, green-yellow, blue-cyan, purple-pink, red, white
+(all embedded in the DLL - nothing to copy), and `8` **custom**: your own `speedo_face.png` and `speedo_needle.png`
+in `menyooStuff\plugins\`. The [`skins/`](skins) folder has full-size 1024px versions you can use as a starting point
+(copy and rename them to `speedo_face.png` / `speedo_needle.png`, then pick skin 8).
 
 Make your own (see `skins/TEMPLATE_*_guide.png`):
 - **Face:** square PNG (1024x1024 recommended), the dial circle fills the image. The rev sweep starts at the bottom-left

@@ -17,6 +17,7 @@ use menyoo_plugin_sdk::PluginContext;
 
 const MAX_CMDS: u32 = 252;
 const STYLE_NAMES: [&str; 4] = ["Most Wanted dial", "Horizon digital", "Minimal bar", "Sport arc"];
+const SKIN_NAMES: [&str; 9] = ["Default (white/red)", "Cyan-Magenta", "Orange-Red", "Green-Yellow", "Blue-Cyan", "Purple-Pink", "Red", "White", "Custom files"];
 const POS_NAMES: [&str; 3] = ["Bottom right", "Bottom centre", "Bottom left"];
 
 pub(crate) static SHOW: AtomicBool = AtomicBool::new(true);
@@ -33,6 +34,7 @@ static ACCENT: AtomicU32 = AtomicU32::new(6);
 pub(crate) static BG: AtomicU32 = AtomicU32::new(60);
 pub(crate) static SHOW_GEAR: AtomicBool = AtomicBool::new(true);
 pub(crate) static SHOW_UNIT: AtomicBool = AtomicBool::new(true);
+pub(crate) static SKIN_ID: AtomicU32 = AtomicU32::new(0);
 pub(crate) static USE_SKIN: AtomicBool = AtomicBool::new(true);
 pub(crate) static HIDE_UI: AtomicBool = AtomicBool::new(true);
 static UI_BLOCKED: AtomicBool = AtomicBool::new(false);
@@ -77,7 +79,8 @@ const INI_PATHS: [&str; 2] = ["menyooStuff/plugins/speedo.ini", "speedo.ini"];
 
 fn save_ini() {
     let s = format!(
-        "hide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        "skin_id={}\nhide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        SKIN_ID.load(Relaxed),
         HIDE_UI.load(Relaxed) as u8,
         USE_SKIN.load(Relaxed) as u8,
         USE_WIN.load(Relaxed) as u8,
@@ -111,6 +114,7 @@ fn load_ini() {
             let Ok(i) = v.trim().parse::<i32>() else { continue };
             let n = i.max(0) as u32;
             match k.trim() {
+                "skin_id" => SKIN_ID.store(n.min(8), Relaxed),
                 "hide_ui" => HIDE_UI.store(n != 0, Relaxed),
                 "skin" => USE_SKIN.store(n != 0, Relaxed),
                 "win" => USE_WIN.store(n != 0, Relaxed),
@@ -694,6 +698,20 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
             save_ini();
         },
     );
+    menu.on_slider(
+        "Dial skin (0 default, 1-7 themes, 8 custom)",
+        "0 = white face + red needle, 1 Cyan-Magenta, 2 Orange-Red, 3 Green-Yellow, 4 Blue-Cyan, 5 Purple-Pink, 6 Red, 7 White, 8 = your speedo_face.png / speedo_needle.png. Remembered between sessions.",
+        SKIN_ID.load(Relaxed) as f32,
+        0.0,
+        8.0,
+        1.0,
+        move |v| {
+            let i = (v.round() as u32).min(8);
+            SKIN_ID.store(i, Relaxed);
+            ctx.log_info(&format!("speedo skin: {}", SKIN_NAMES[i as usize]));
+            save_ini();
+        },
+    );
     menu.on_toggle(
         "Hide in pause menu / phone",
         "Hides the speedometer while the pause menu, map or phone (incl. phone camera) is open.",
@@ -810,6 +828,7 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
         BG.store(60, Relaxed);
         ACCENT.store(6, Relaxed);
         USE_SKIN.store(true, Relaxed);
+        SKIN_ID.store(0, Relaxed);
         save_ini();
     });
     menu.on_toggle(
@@ -857,7 +876,7 @@ pub unsafe extern "C" fn menyoo_plugin_init(
             api,
             out_info,
             c"Speedometer",
-            c"2.2.0",
+            c"2.3.0",
             c"you",
             c"NFS Most Wanted / Forza Horizon style speedometer with four styles",
             on_init,

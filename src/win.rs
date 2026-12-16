@@ -82,6 +82,38 @@ fn load_png(name: &str) -> Option<tiny_skia::Pixmap> {
     None
 }
 
+const THEME_FACES: [&[u8]; 7] = [
+    include_bytes!("../assets/skins/face_1.png"),
+    include_bytes!("../assets/skins/face_2.png"),
+    include_bytes!("../assets/skins/face_3.png"),
+    include_bytes!("../assets/skins/face_4.png"),
+    include_bytes!("../assets/skins/face_5.png"),
+    include_bytes!("../assets/skins/face_6.png"),
+    include_bytes!("../assets/skins/face_7.png"),
+];
+const THEME_NEEDLES: [&[u8]; 7] = [
+    include_bytes!("../assets/skins/needle_1.png"),
+    include_bytes!("../assets/skins/needle_2.png"),
+    include_bytes!("../assets/skins/needle_3.png"),
+    include_bytes!("../assets/skins/needle_4.png"),
+    include_bytes!("../assets/skins/needle_5.png"),
+    include_bytes!("../assets/skins/needle_6.png"),
+    include_bytes!("../assets/skins/needle_7.png"),
+];
+
+/// 0 = embedded default (white face, red needle), 1..=7 = embedded themes, 8 = user files
+/// (`speedo_face.png` / `speedo_needle.png` in menyooStuff/plugins, falling back to the default).
+fn load_skin(id: u32) -> (Option<tiny_skia::Pixmap>, Option<tiny_skia::Pixmap>) {
+    let dec = |b: &[u8]| tiny_skia::Pixmap::decode_png(b).ok();
+    let def_f = || dec(include_bytes!("../assets/speedo_face_default.png"));
+    let def_n = || dec(include_bytes!("../assets/speedo_needle_default.png"));
+    match id {
+        1..=7 => (dec(THEME_FACES[id as usize - 1]), dec(THEME_NEEDLES[id as usize - 1])),
+        8 => (load_png("speedo_face.png").or_else(def_f), load_png("speedo_needle.png").or_else(def_n)),
+        _ => (def_f(), def_n()),
+    }
+}
+
 struct Dib {
     dc: HDC,
     bmp: HBITMAP,
@@ -176,9 +208,7 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
         ready.store(true, Relaxed);
 
         let mut gfx = Gfx::new(load_font());
-        // user PNGs in menyooStuff/plugins win; otherwise the embedded defaults (white face, red needle)
-        gfx.face = load_png("speedo_face.png").or_else(|| tiny_skia::Pixmap::decode_png(include_bytes!("../assets/speedo_face_default.png")).ok());
-        gfx.needle = load_png("speedo_needle.png").or_else(|| tiny_skia::Pixmap::decode_png(include_bytes!("../assets/speedo_needle_default.png")).ok());
+        let mut skin_loaded: u32 = u32::MAX;
         let mut dib: Option<Dib> = None;
         let mut game: HWND = null_mut();
         let mut visible = false;
@@ -193,6 +223,13 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
             }
             std::thread::sleep(Duration::from_millis(8));
 
+            let want_skin = crate::SKIN_ID.load(Relaxed);
+            if want_skin != skin_loaded {
+                skin_loaded = want_skin;
+                let (f, n) = load_skin(want_skin);
+                gfx.face = f;
+                gfx.needle = n;
+            }
             let mut snap = crate::SNAP.lock().ok().and_then(|g| *g);
             // if the game stops ticking plugins (e.g. paused) the snapshot goes stale -> hide
             if crate::HIDE_UI.load(Relaxed) && snap.is_some_and(|s| s.t.elapsed() > Duration::from_millis(400)) {
