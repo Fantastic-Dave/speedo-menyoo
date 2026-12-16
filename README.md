@@ -1,54 +1,134 @@
 # Speedometer for Menyoo DX12
 
-A speedometer HUD plugin for [Menyoo DX12](https://github.com/joeplenty/menyoo-dx12) with four styles
-(Need for Speed Most Wanted dial, Forza Horizon digital, Minimal bar, Sport arc). The HUD is drawn
-anti-aliased in its own transparent click-through window on top of the game.
+A speedometer HUD plugin for [Menyoo DX12](https://github.com/joeplenty/menyoo-dx12) (GTA VI, offline single-player).
+Four styles inspired by *Need for Speed: Most Wanted* and *Forza Horizon*, drawn anti-aliased in a transparent,
+click-through overlay window on top of the game.
 
-![default dial](docs/preview-default-dial.png)
-![styles](docs/preview-styles.png)
+![Default Most Wanted dial (white face, red needle)](docs/preview-default-dial.png)
+![All four styles](docs/preview-styles.png)
 
-> Previews are rendered offline. The plugin has not been verified in-game by the author's tooling.
+> The previews are rendered offline with the same drawing code the plugin uses. Colours and fonts in-game may differ slightly.
 
-## Install
-1. Download `SpeedoMenyoo.zip` from Releases (or build it, see below).
-2. Copy `speedo_menyoo.dll` into `menyooStuff\plugins\`.
-3. Start the game, open Menyoo -> **Plugins -> Speedometer**. (Or use *Reload Plugins* in Native Plugins.)
+## Features
+- **Four styles:** Most Wanted dial (default, white face + red needle), Horizon digital, Minimal bar, Sport arc.
+- Smooth anti-aliased rendering, italic tabular digits, glowing needle / arc, redline zone.
+- Shows **only while you are in a vehicle** (toggle to also show on foot).
+- km/h or mph, auto or fixed gauge maximum.
+- Fully adjustable layout: size 50-160 %, position presets, X/Y offsets, colour theme (7), background opacity,
+  show/hide gear and unit label.
+- Optional **PNG skins**: replace the dial face and needle with your own art (7 ready-made themes included).
+- Gear and RPM read from the vehicle when possible, with a simulated fallback.
+- Settings are saved automatically to `speedo.ini`.
 
-Requires borderless/windowed mode for the smooth overlay (it cannot sit above true exclusive fullscreen).
-Turn **Smooth overlay window** off to use the built-in blocky overlay instead.
+## Requirements
+| Requirement | Details |
+|---|---|
+| Game | GTA VI (PC, offline single-player) running **Menyoo DX12** |
+| Menyoo | A build with the **native plugin host** (Main Menu -> Plugins -> *Native Plugins*, "supported 1..=N" plugin API). The plugin declares plugin API **v2**, so any host that supports API 2 or newer loads it |
+| OS | Windows 10 / 11, 64-bit |
+| Display mode | **Borderless Windowed** or Windowed (see [Limitations](#limitations)) |
+| Fonts | Segoe UI Bold (included with Windows); falls back to Arial Bold |
+| To build from source (optional) | Rust 1.88+ (edition 2024), MSVC or MinGW toolchain, internet access for crates |
 
-## Default look
-The Most Wanted dial ships with a **white face and red needle** (embedded in the DLL, nothing to copy).
-Default colour theme is White. Toggle **Dial skin (PNG face + needle)** to switch to the vector dial.
+No extra runtime (Visual C++ redistributable etc.) is needed; the DLL only links Windows system libraries.
 
-## Menu
-Show speedometer · Smooth overlay window · Dial skin · Only show in vehicle · Style (0 Most Wanted, 1 Horizon,
-2 Minimal, 3 Sport) · MPH · Size % · Position · Offset X/Y · Colour theme · Background opacity · Show gear ·
-Show unit · Gauge max · Reset layout · Real gear/RPM (experimental).
-Settings persist to `speedo.ini`.
+## Installation
+1. **Download** `SpeedoMenyoo.zip` from the [latest release](../../releases/latest) and extract it anywhere.
+2. Find your Menyoo folder - the one that contains `menyooStuff`.
+3. Copy **`speedo_menyoo.dll`** into `menyooStuff\plugins\`
+   (create the `plugins` folder if it does not exist).
+4. Set the game to **Borderless Windowed** (Settings -> Graphics -> Display Mode) if it isn't already.
+5. Start the game with Menyoo. Open the Menyoo menu (default key **F7**), go to **Plugins** and you should see
+   **Speedometer**. If the game was already running, use **Native Plugins -> Reload Plugins** instead of restarting.
+6. Get in a vehicle - the speedometer appears (bottom right by default).
 
-## Skins
-`skins/` has face and needle PNGs in 7 colour themes plus guide templates. To use one, copy a pair to
-`menyooStuff\plugins\` renamed to `speedo_face.png` and `speedo_needle.png` (they override the embedded
-defaults, loaded when the plugin loads).
-* Face: square PNG, the dial circle fills the image; the rev sweep runs from bottom-left (135 deg) 270 deg clockwise.
-* Needle: square PNG, pointing straight up, pivot at the image centre.
-
-## Build
+Folder layout afterwards:
 ```
-cargo build --release                       # on Windows
-cargo build --release --target x86_64-pc-windows-gnu   # cross-compile (mingw)
+<game folder>\menyooStuff\plugins\speedo_menyoo.dll
+<game folder>\menyooStuff\plugins\speedo.ini          (created automatically after you change a setting)
+<game folder>\menyooStuff\plugins\speedo_face.png     (optional custom skin)
+<game folder>\menyooStuff\plugins\speedo_needle.png   (optional custom skin)
 ```
-Output: `target/release/speedo_menyoo.dll`. The Menyoo SDK is pulled from the menyoo-dx12 repo at a pinned
-commit; the plugin declares plugin ABI 2 so it loads on hosts supporting API 1..=5 and newer.
 
-`examples/` has offline preview/skin generators (they read fonts from Linux paths; adjust as needed).
+### Updating
+Open Native Plugins -> **Unload All Plugins**, replace the DLL, then **Reload Plugins** (or restart the game).
 
-## Notes
-* Speed is derived from player position change per frame.
-* Gear/RPM are read from the vehicle transmission component via Menyoo's address table; if unavailable the plugin
-  falls back to simulated values.
-* Overlay font: Segoe UI Bold from `C:\Windows\Fonts` (fallback Arial Bold). Baked skin numerals use Poppins Bold (OFL).
-* Not affiliated with Menyoo, Rockstar Games or Take-Two.
+### Uninstalling
+Delete `speedo_menyoo.dll` (and optionally `speedo.ini`, `speedo_face.png`, `speedo_needle.png`) from `menyooStuff\plugins\`.
 
-MIT licensed.
+## Using it
+Menyoo menu -> **Plugins -> Speedometer**:
+
+| Option | What it does |
+|---|---|
+| Smooth overlay window | On = anti-aliased overlay window. Off = the built-in blocky Menyoo overlay (works in exclusive fullscreen) |
+| Dial skin (PNG face + needle) | On = PNG dial for the Most Wanted style. Off = vector dial |
+| Show speedometer | Master on/off |
+| Only show in vehicle | On = only while driving (default). Off = also on foot |
+| Style | 0 Most Wanted dial, 1 Horizon digital, 2 Minimal bar, 3 Sport arc |
+| Use MPH | Off = km/h |
+| Size % | 50-160 |
+| Position | 0 bottom right, 1 bottom centre, 2 bottom left |
+| Offset X / Y (px) | Nudge the HUD (1080p-equivalent pixels; negative Y = up) |
+| Colour theme | 0 Cyan-Magenta, 1 Orange-Red, 2 Green-Yellow, 3 Blue-Cyan, 4 Purple-Pink, 5 Red, 6 White (default) |
+| Background opacity % | 0-100 |
+| Show gear / Show unit label | On/off |
+| Gauge max | 0 = automatic, otherwise 160-400 |
+| Reset layout | Position, offsets, size, opacity, theme and skin back to defaults |
+| Real gear / RPM (experimental) | Read the vehicle's transmission data. Off = simulated gear and RPM |
+
+## Custom skins
+The Most Wanted dial uses a **white face and red needle** by default (embedded in the DLL).
+To use another look, copy a pair from [`skins/`](skins) into `menyooStuff\plugins\` and rename them:
+
+```
+speedo_face_<theme>.png    ->  speedo_face.png
+speedo_needle_<theme>.png  ->  speedo_needle.png
+```
+Themes: `cyan-magenta`, `orange-red`, `green-yellow`, `blue-cyan`, `purple-pink`, `red`, `white`.
+Files are read when the plugin loads, so use **Reload Plugins** (or restart) after changing them. Delete the two files to return to the defaults.
+
+Make your own (see `skins/TEMPLATE_*_guide.png`):
+- **Face:** square PNG (1024x1024 recommended), the dial circle fills the image. The rev sweep starts at the bottom-left
+  (135 degrees) and runs 270 degrees clockwise to the bottom-right. Speed, gear and unit are drawn on top.
+- **Needle:** square PNG, needle pointing straight **up**, pivot exactly at the image centre. The hub is drawn on top.
+- Transparent backgrounds are supported.
+
+## Troubleshooting
+| Symptom | Fix |
+|---|---|
+| Native Plugins shows *"unsupported plugin API version N (supported 1..=M)"* | Use the latest release of this plugin (it declares API v2). If you still see it, your Menyoo build is older than the plugin host - update Menyoo |
+| Plugin not listed | Check the DLL is directly in `menyooStuff\plugins\`, use **Reload Plugins**, and check the Load Errors list in Native Plugins |
+| Nothing appears while driving | Make sure the game is in **Borderless Windowed**; check *Show speedometer* and *Smooth overlay window* are on; try turning *Smooth overlay window* off to use the built-in overlay |
+| HUD disappears when alt-tabbing | Intended: the overlay hides while the game is not the active window |
+| HUD in the wrong place on an ultrawide / odd resolution | Use *Position* and *Offset X/Y* |
+| Speed reads a little high/low | Speed is derived from position change; it is accurate to within a few percent and ignores teleports |
+| Gear/RPM look wrong | Turn **Real gear / RPM** off to use simulated values |
+| Blocky overlay | You're on the built-in overlay: turn *Smooth overlay window* on |
+
+If something breaks, open an [issue](../../issues) with your Menyoo version, display mode, and the text from the Native Plugins *Load Errors* list.
+
+## Limitations
+- The smooth overlay is a separate window. It **cannot be shown above true exclusive fullscreen**; use Borderless Windowed.
+  (The built-in overlay fallback works everywhere but is blocky: Menyoo's plugin overlay only draws rectangles and text.)
+- Menyoo's plugin API provides no way to capture a custom hotkey, so the menu opens through Menyoo's own menu key.
+- Speed comes from position deltas; gear/RPM rely on a vehicle component address supplied by Menyoo and fall back to simulation if it isn't available.
+- Developed without access to the game: please report anything that doesn't behave as described.
+
+## Build from source
+```
+git clone https://github.com/Fantastic-Dave/speedo-menyoo
+cd speedo-menyoo
+cargo build --release                                  # on Windows
+cargo build --release --target x86_64-pc-windows-gnu   # cross-compile from Linux (mingw-w64)
+```
+Output: `target/release/speedo_menyoo.dll`. The Menyoo plugin SDK is fetched from the menyoo-dx12 repository at a pinned commit.
+`examples/` contains offline preview and skin generators (`cargo run --release --example gfxprev`; they read font files from Linux paths, adjust as needed).
+
+## Credits and licence
+- Built on the plugin SDK of [menyoo-dx12](https://github.com/joeplenty/menyoo-dx12).
+- Rendering: [tiny-skia](https://github.com/RazrFalcon/tiny-skia), [fontdue](https://github.com/mooman219/fontdue). Baked skin numerals use Poppins Bold (SIL OFL).
+- Styles are inspired by NFS Most Wanted and Forza Horizon; no assets from those games are used.
+- Not affiliated with Menyoo, Rockstar Games or Take-Two. For offline single-player use only.
+
+MIT licensed - see [LICENSE](LICENSE).
