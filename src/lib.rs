@@ -1,0 +1,820 @@
+//! Speedometer plugin for Menyoo DX12 (menyoo-plugin-sdk v6).
+//!
+//! Four styles: Most Wanted dial, Horizon digital, Minimal bar, Sport arc.
+//! The overlay API only has filled rectangles + 16px text and a 256 command/frame cap, so
+//! everything (digits, dial ticks, needle, arcs) is built from small rectangles.
+
+pub mod gfx;
+#[cfg(windows)]
+mod win;
+
+use std::f32::consts::PI;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed};
+use std::time::Instant;
+
+use menyoo_plugin_sdk::PluginContext;
+
+const MAX_CMDS: u32 = 252;
+const STYLE_NAMES: [&str; 4] = ["Most Wanted dial", "Horizon digital", "Minimal bar", "Sport arc"];
+const POS_NAMES: [&str; 3] = ["Bottom right", "Bottom centre", "Bottom left"];
+
+pub(crate) static SHOW: AtomicBool = AtomicBool::new(true);
+pub(crate) static STYLE: AtomicU32 = AtomicU32::new(0);
+pub(crate) static MPH: AtomicBool = AtomicBool::new(false);
+pub(crate) static SIZE: AtomicU32 = AtomicU32::new(100);
+pub(crate) static POS: AtomicU32 = AtomicU32::new(0);
+static GAUGE_MAX: AtomicU32 = AtomicU32::new(0); // 0 = auto
+static REAL: AtomicBool = AtomicBool::new(true);
+static ONLY_VEH: AtomicBool = AtomicBool::new(true);
+pub(crate) static OFF_X: AtomicI32 = AtomicI32::new(0);
+pub(crate) static OFF_Y: AtomicI32 = AtomicI32::new(0);
+static ACCENT: AtomicU32 = AtomicU32::new(6);
+pub(crate) static BG: AtomicU32 = AtomicU32::new(60);
+pub(crate) static SHOW_GEAR: AtomicBool = AtomicBool::new(true);
+pub(crate) static SHOW_UNIT: AtomicBool = AtomicBool::new(true);
+pub(crate) static USE_SKIN: AtomicBool = AtomicBool::new(true);
+static USE_WIN: AtomicBool = AtomicBool::new(true);
+static WIN_OK: AtomicBool = AtomicBool::new(false);
+#[derive(Clone, Copy)]
+pub(crate) struct Snap {
+    pub speed: f32,
+    pub gmax: f32,
+    pub rev: f32,
+    pub gear: i32,
+}
+pub(crate) static SNAP: Mutex<Option<Snap>> = Mutex::new(None);
+#[cfg(windows)]
+static WIN: Mutex<Option<win::Handle>> = Mutex::new(None);
+static CACHE_BAD: AtomicBool = AtomicBool::new(false);
+
+struct State {
+    last_pos: Option<[f32; 3]>,
+    last_t: Option<Instant>,
+    speed: f32, // m/s, smoothed
+    rev: f32,
+    gear: i32, // -1 = reverse, 0 = neutral, 1.. forward
+    veh: u64,
+    active: bool,
+    top_seen: f32,
+}
+static ST: Mutex<State> = Mutex::new(State {
+    last_pos: None,
+    last_t: None,
+    speed: 0.0,
+    rev: 0.0,
+    gear: 0,
+    veh: 0,
+    active: false,
+    top_seen: 0.0,
+});
+
+// ---------- settings persistence (best effort) ----------
+const INI_PATHS: [&str; 2] = ["menyooStuff/plugins/speedo.ini", "speedo.ini"];
+
+fn save_ini() {
+    let s = format!(
+        "skin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        USE_SKIN.load(Relaxed) as u8,
+        USE_WIN.load(Relaxed) as u8,
+        SHOW.load(Relaxed) as u8,
+        STYLE.load(Relaxed),
+        MPH.load(Relaxed) as u8,
+        SIZE.load(Relaxed),
+        POS.load(Relaxed),
+        GAUGE_MAX.load(Relaxed),
+        REAL.load(Relaxed) as u8,
+        ONLY_VEH.load(Relaxed) as u8,
+        OFF_X.load(Relaxed),
+        OFF_Y.load(Relaxed),
+        ACCENT.load(Relaxed),
+        BG.load(Relaxed),
+        SHOW_GEAR.load(Relaxed) as u8,
+        SHOW_UNIT.load(Relaxed) as u8
+    );
+    for p in INI_PATHS {
+        if std::fs::write(p, &s).is_ok() {
+            return;
+        }
+    }
+}
+
+fn load_ini() {
+    for p in INI_PATHS {
+        let Ok(txt) = std::fs::read_to_string(p) else { continue };
+        for line in txt.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let Ok(i) = v.trim().parse::<i32>() else { continue };
+            let n = i.max(0) as u32;
+            match k.trim() {
+                "skin" => USE_SKIN.store(n != 0, Relaxed),
+                "win" => USE_WIN.store(n != 0, Relaxed),
+                "show" => SHOW.store(n != 0, Relaxed),
+                "style" => STYLE.store(n.min(3), Relaxed),
+                "mph" => MPH.store(n != 0, Relaxed),
+                "size" => SIZE.store(n.clamp(50, 160), Relaxed),
+                "pos" => POS.store(n.min(2), Relaxed),
+                "max" => GAUGE_MAX.store(if n == 0 { 0 } else { n.clamp(160, 400) }, Relaxed),
+                "real" => REAL.store(n != 0, Relaxed),
+                "only_veh" => ONLY_VEH.store(n != 0, Relaxed),
+                "off_x" => OFF_X.store(i.clamp(-900, 900), Relaxed),
+                "off_y" => OFF_Y.store(i.clamp(-900, 900), Relaxed),
+                "accent" => ACCENT.store(n.min(ACCENTS.len() as u32 - 1), Relaxed),
+                "bg" => BG.store(n.min(100), Relaxed),
+                "gear" => SHOW_GEAR.store(n != 0, Relaxed),
+                "unit" => SHOW_UNIT.store(n != 0, Relaxed),
+                _ => {}
+            }
+        }
+        return;
+    }
+}
+
+// ---------- drawing helpers ----------
+enum Out<'a> {
+    Ctx(&'a PluginContext),
+    Rec(Vec<String>),
+}
+struct Pen<'a> {
+    out: Out<'a>,
+    n: u32,
+}
+impl Pen<'_> {
+    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: u32) {
+        if self.n >= MAX_CMDS || (c & 0xFF) == 0 {
+            return;
+        }
+        self.n += 1;
+        let (x, y, w, h) = (x.round() as i32, y.round() as i32, (w.round() as i32).max(1), (h.round() as i32).max(1));
+        match &mut self.out {
+            Out::Ctx(ctx) => ctx.draw_overlay_rect(x, y, w, h, c),
+            Out::Rec(v) => v.push(format!("R {x} {y} {w} {h} {c:08x}")),
+        }
+    }
+    fn dot(&mut self, cx: f32, cy: f32, s: f32, c: u32) {
+        self.rect(cx - s * 0.5, cy - s * 0.5, s, s, c);
+    }
+    fn text(&mut self, x: f32, y: f32, t: &str, c: u32) {
+        if self.n >= MAX_CMDS || t.is_empty() {
+            return;
+        }
+        self.n += 1;
+        let (x, y) = (x.round() as i32, y.round() as i32);
+        match &mut self.out {
+            Out::Ctx(ctx) => ctx.draw_overlay_text(x, y, t, c),
+            Out::Rec(v) => v.push(format!("T {x} {y} {c:08x} {t}")),
+        }
+    }
+    /// Filled disc from horizontal bands.
+    fn disc(&mut self, cx: f32, cy: f32, r: f32, bands: u32, c: u32) {
+        let bh = 2.0 * r / bands as f32;
+        for i in 0..bands {
+            let t = (i as f32 + 0.5) / bands as f32 * 2.0 - 1.0;
+            let hw = (1.0 - t * t).sqrt() * r;
+            let y0 = (cy - r + i as f32 * bh).round();
+            let y1 = (cy - r + (i + 1) as f32 * bh).round();
+            self.rect((cx - hw).round(), y0, (hw * 2.0).round(), y1 - y0, c);
+        }
+    }
+    /// Panel with notched (pseudo-rounded) corners.
+    fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, k: f32, c: u32) {
+        self.rect(x + k, y, w - 2.0 * k, h, c);
+        self.rect(x, y + k, k, h - 2.0 * k, c);
+        self.rect(x + w - k, y + k, k, h - 2.0 * k, c);
+    }
+}
+
+fn rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | a as u32
+}
+fn lerp_col(a: (u8, u8, u8), b: (u8, u8, u8), t: f32, alpha: u8) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
+    rgba(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2), alpha)
+}
+fn with_a(c: u32, a: u8) -> u32 {
+    (c & 0xFFFF_FF00) | a as u32
+}
+
+// segments: bit0 a(top) 1 b(top-right) 2 c(bot-right) 3 d(bottom) 4 e(bot-left) 5 f(top-left) 6 g(mid)
+const SEG: [u8; 10] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F];
+const SEG_R: u8 = 0x50; // r
+const SEG_N: u8 = 0x54; // n
+const SLANT: f32 = 0.12;
+
+fn seg_digit(p: &mut Pen, x: f32, y: f32, w: f32, h: f32, mask: u8, c: u32, shadow: bool) {
+    let t = (w * 0.2).max(2.0);
+    let hh = (h - 3.0 * t) * 0.5;
+    let put = |p: &mut Pen, sx: f32, sy: f32, sw: f32, sh: f32| {
+        let cy = sy + sh * 0.5;
+        let ox = (y + h * 0.5 - cy) * SLANT; // italic: top leans right
+        let _ = shadow;
+        p.rect(sx + ox, sy, sw, sh, c);
+    };
+    let on = |b: u8| mask & (1 << b) != 0;
+    if on(0) { put(p, x, y, w, t); }
+    if on(6) { put(p, x, y + t + hh, w, t); }
+    if on(3) { put(p, x, y + h - t, w, t); }
+    if on(5) { put(p, x, y + t * 0.5, t, hh + t); }
+    if on(1) { put(p, x + w - t, y + t * 0.5, t, hh + t); }
+    if on(4) { put(p, x, y + t + hh + t * 0.5, t, hh + t); }
+    if on(2) { put(p, x + w - t, y + t + hh + t * 0.5, t, hh + t); }
+}
+
+/// Draws an integer right-aligned ending at `x_right`. Unused leading digits show a dim ghost "8"
+/// when `ghost` is set. Returns the left edge.
+fn seg_number(p: &mut Pen, x_right: f32, y: f32, dw: f32, dh: f32, v: u32, min_digits: usize, c: u32, dim: u32, ghost: bool) -> f32 {
+    let s = v.min(999).to_string();
+    let n = s.len().max(min_digits);
+    let gap = dw * 0.30;
+    let total = n as f32 * dw + (n as f32 - 1.0) * gap;
+    let x0 = x_right - total;
+    let pad = n - s.len();
+    for i in 0..n {
+        let x = x0 + i as f32 * (dw + gap);
+        if i < pad {
+            seg_digit(p, x, y, dw, dh, if ghost { 0x7F } else { 0x40 }, dim, false);
+        } else {
+            let d = (s.as_bytes()[i - pad] - b'0') as usize;
+            seg_digit(p, x, y, dw, dh, SEG[d], c, true);
+        }
+    }
+    x0
+}
+
+fn gear_mask(g: i32) -> u8 {
+    match g {
+        -1 => SEG_R,
+        0 => SEG_N,
+        1..=9 => SEG[g as usize],
+        _ => 0x40,
+    }
+}
+
+// ---------- vehicle data ----------
+fn read_real_gear(ctx: &PluginContext, veh: u64) -> Option<(f32, i32)> {
+    let base = ctx.game_base();
+    let fn_rva = ctx.lookup_rva("get_veh_transmission_comp").or_else(|| ctx.lookup_rva("fn_get_veh_transmission_comp"))?;
+    let eid_off = ctx.lookup_rva("ped_entity_id").unwrap_or(0x9c);
+    if base == 0 {
+        return None;
+    }
+    let ent_id = ctx.safe_read::<u32>(veh + eid_off)?;
+    if ent_id == 0 {
+        return None;
+    }
+    let f: extern "system" fn(u32) -> u64 = unsafe { std::mem::transmute((base + fn_rva) as usize) };
+    let comp = f(ent_id);
+    if comp < 0x10000 {
+        return None;
+    }
+    let rev = ctx.safe_read::<f32>(comp + 0x94)?;
+    let gear = ctx.safe_read::<i32>(comp + 0xd4)?;
+    let num = ctx.safe_read::<i32>(comp + 0xe4)?;
+    let ffg = ctx.safe_read::<i32>(comp + 0xf8)?;
+    if !rev.is_finite() || !(-0.01..=1.5).contains(&rev) || !(1..=12).contains(&num) || !(0..=1).contains(&ffg) {
+        return None;
+    }
+    let g = if gear < ffg { -1 } else { gear - ffg + 1 };
+    Some((rev.clamp(0.0, 1.0), g))
+}
+
+const THRESH: [f32; 6] = [0.12, 0.26, 0.43, 0.61, 0.80, 1.01];
+fn simulate(frac: f32) -> (f32, i32) {
+    let mut lo = 0.0;
+    for (i, &hi) in THRESH.iter().enumerate() {
+        if frac < hi {
+            let r = ((frac - lo) / (hi - lo)).clamp(0.0, 1.0);
+            return (0.25 + 0.72 * r, i as i32 + 1);
+        }
+        lo = hi;
+    }
+    (0.97, 6)
+}
+
+fn update(ctx: PluginContext) {
+    let mut st = ST.lock().unwrap_or_else(|e| e.into_inner());
+    let in_veh = ctx.current_vehicle();
+    if in_veh.is_none() && ONLY_VEH.load(Relaxed) {
+        st.veh = 0;
+        st.active = false;
+        st.last_pos = None;
+        st.last_t = None;
+        st.speed = 0.0;
+        return;
+    }
+    st.active = true;
+    let veh = in_veh.unwrap_or(1); // 1 = on foot marker
+    let Some(pos) = ctx.player_pos() else { return };
+    let now = Instant::now();
+    if st.veh != veh {
+        st.veh = veh;
+        st.last_pos = None;
+        st.speed = 0.0;
+        st.top_seen = 0.0;
+    }
+    match (st.last_pos, st.last_t) {
+        (Some(lp), Some(lt)) => {
+            let dt = now.duration_since(lt).as_secs_f32();
+            if dt >= 0.04 {
+                let d = ((pos[0] - lp[0]).powi(2) + (pos[1] - lp[1]).powi(2) + (pos[2] - lp[2]).powi(2)).sqrt();
+                let v = d / dt;
+                if v < 220.0 {
+                    let a = (dt * 8.0).min(1.0);
+                    st.speed += (v - st.speed) * a;
+                    if st.speed < 0.15 {
+                        st.speed = 0.0;
+                    }
+                } // else: teleport / streaming spike, ignore sample
+                st.last_pos = Some(pos);
+                st.last_t = Some(now);
+            }
+        }
+        _ => {
+            st.last_pos = Some(pos);
+            st.last_t = Some(now);
+        }
+    }
+    let unit = if MPH.load(Relaxed) { 2.236_94 } else { 3.6 };
+    let shown = st.speed * unit;
+    if shown > st.top_seen {
+        st.top_seen = shown;
+    }
+    let gmax = gauge_max(&st);
+    let frac = (shown / gmax).clamp(0.0, 1.0);
+    let mut got = None;
+    if in_veh.is_none() {
+        got = Some((0.0, 0));
+    } else if REAL.load(Relaxed) && !CACHE_BAD.load(Relaxed) {
+        got = read_real_gear(&ctx, veh);
+        if got.is_none() {
+            CACHE_BAD.store(true, Relaxed);
+            ctx.log_info("speedo: real gear/RPM unavailable on this build, using simulated values");
+        }
+    }
+    let (rev, gear) = got.unwrap_or_else(|| simulate(frac));
+    let r = st.rev;
+    st.rev = r + (rev - r) * 0.35;
+    st.gear = if in_veh.is_some() { gear } else { i32::MIN };
+}
+
+fn gauge_max(st: &State) -> f32 {
+    let m = GAUGE_MAX.load(Relaxed);
+    if m != 0 {
+        return m as f32;
+    }
+    let steps = if MPH.load(Relaxed) { [100.0, 140.0, 180.0, 220.0, 260.0] } else { [160.0, 220.0, 280.0, 340.0, 400.0] };
+    for s in steps {
+        if st.top_seen <= s * 0.92 {
+            return s;
+        }
+    }
+    steps[4]
+}
+
+// ---------- styles ----------
+const WHITE: u32 = 0xF4F6FAFF;
+const DIMW: u32 = 0xFFFFFF1C;
+const RED: u32 = 0xFF2A2AFF;
+const ACCENT_NAMES: [&str; 7] = ["Cyan-Magenta", "Orange-Red", "Green-Yellow", "Blue-Cyan", "Purple-Pink", "Red", "White"];
+const ACCENTS: [((u8, u8, u8), (u8, u8, u8)); 7] = [
+    ((0, 220, 255), (255, 40, 200)),
+    ((255, 138, 0), (255, 40, 20)),
+    ((40, 230, 90), (255, 230, 40)),
+    ((30, 90, 255), (0, 230, 255)),
+    ((150, 60, 255), (255, 80, 200)),
+    ((255, 60, 60), (255, 120, 90)),
+    ((235, 235, 235), (255, 255, 255)),
+];
+pub(crate) fn acc() -> ((u8, u8, u8), (u8, u8, u8)) {
+    ACCENTS[(ACCENT.load(Relaxed) as usize).min(ACCENTS.len() - 1)]
+}
+fn bg_col() -> u32 {
+    (BG.load(Relaxed).min(100) * 255 / 100) & 0xFF
+}
+fn grad(t: f32) -> u32 {
+    lerp_col(acc().0, acc().1, t, 255)
+}
+
+struct Lay {
+    ax: f32,
+    ay: f32,
+    w: f32,
+    h: f32,
+    sc: f32,
+    v: u32,
+    frac: f32,
+    rev: f32,
+    gear: i32,
+    unit: &'static str,
+}
+
+fn draw(ctx: PluginContext) {
+    if !SHOW.load(Relaxed) {
+        if let Ok(mut g) = SNAP.lock() {
+            *g = None;
+        }
+        return;
+    }
+    let (speed_ms, rev, gear, gmax, active) = {
+        let st = ST.lock().unwrap_or_else(|e| e.into_inner());
+        (st.speed, st.rev, st.gear, gauge_max(&st), st.active)
+    };
+    let mph = MPH.load(Relaxed);
+    let shown = speed_ms * if mph { 2.236_94 } else { 3.6 };
+    if let Ok(mut g) = SNAP.lock() {
+        *g = if active { Some(Snap { speed: shown, gmax, rev, gear }) } else { None };
+    }
+    if !active || (USE_WIN.load(Relaxed) && WIN_OK.load(Relaxed)) {
+        return;
+    }
+    let unit = if !SHOW_UNIT.load(Relaxed) { "" } else if mph { "MPH" } else { "KM/H" };
+    let gear = if SHOW_GEAR.load(Relaxed) { gear } else { i32::MIN };
+    let mut p = Pen { out: Out::Ctx(&ctx), n: 0 };
+    compose(&mut p, STYLE.load(Relaxed), shown, gmax, rev, gear, unit, SIZE.load(Relaxed), POS.load(Relaxed), OFF_X.load(Relaxed), OFF_Y.load(Relaxed));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose(p: &mut Pen, style: u32, shown: f32, gmax: f32, rev: f32, gear: i32, unit: &'static str, size: u32, pos: u32, ox: i32, oy: i32) {
+    let sc = size as f32 / 100.0;
+    let (w, h) = (360.0 * sc, 300.0 * sc);
+    let ax = match pos {
+        0 => 1920.0 - w - 40.0,
+        1 => (1920.0 - w) * 0.5,
+        _ => 40.0,
+    } + ox as f32;
+    let ay = 1080.0 - h - 40.0 + oy as f32;
+    let l = Lay { ax, ay, w, h, sc, v: shown.round().max(0.0) as u32, frac: (shown / gmax).clamp(0.0, 1.0), rev, gear, unit };
+    match style.min(3) {
+        0 => most_wanted(p, &l),
+        1 => horizon(p, &l),
+        2 => minimal(p, &l),
+        _ => sport(p, &l),
+    }
+}
+
+/// Offline preview helper (used by the test harness): returns the draw commands as text lines.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn preview_dump(style: u32, speed: f32, gmax: f32, rev: f32, gear: i32, accent: u32, bg: u32) -> Vec<String> {
+    ACCENT.store(accent, Relaxed);
+    BG.store(bg, Relaxed);
+    let mut p = Pen { out: Out::Rec(Vec::new()), n: 0 };
+    compose(&mut p, style, speed, gmax, rev, gear, "KM/H", 100, 0, 0, 0);
+    let n = p.n;
+    match p.out {
+        Out::Rec(mut v) => {
+            v.push(format!("N {n}"));
+            v
+        }
+        _ => vec![],
+    }
+}
+
+fn gear_box(p: &mut Pen, x: f32, y: f32, sc: f32, gear: i32, c: u32) {
+    if gear == i32::MIN {
+        return;
+    }
+    seg_digit(p, x, y, 22.0 * sc, 40.0 * sc, gear_mask(gear), c, true);
+}
+
+fn most_wanted(p: &mut Pen, l: &Lay) {
+    let sc = l.sc;
+    let r = l.w.min(l.h) * 0.47;
+    let (cx, cy) = (l.ax + l.w * 0.5, l.ay + l.h * 0.5);
+    // rim + face
+    p.disc(cx, cy, r * 1.10, 26, with_a(grad(0.0), 0x70));
+    p.disc(cx, cy, r * 1.05, 26, 0x0A0C10F0 & 0xFFFFFF00 | (bg_col().max(0x90)));
+    let (a0, sweep) = (0.75 * PI, 1.5 * PI);
+    // ticks (10 majors -> 0..9 x1000rpm, 4 minors between => too many; 1 minor between)
+    let majors = 9;
+    for i in 0..=majors * 2 {
+        let t = i as f32 / (majors * 2) as f32;
+        let a = a0 + sweep * t;
+        let major = i % 2 == 0;
+        let red = t > 0.78;
+        let col = if red { RED } else if major { WHITE } else { 0xFFFFFFA0 };
+        let n = if major { 3 } else { 2 };
+        for k in 0..n {
+            let rr = r * (0.97 - (if major { 0.15 } else { 0.08 }) * k as f32 / n as f32);
+            p.dot(a.cos() * rr + cx, a.sin() * rr + cy, (if major { 5.0 } else { 3.0 }) * sc, col);
+        }
+        if major && sc >= 0.8 {
+            let rr = r * 0.66;
+            let lab = (i / 2).to_string();
+            p.text(cx + a.cos() * rr - 4.0, cy + a.sin() * rr - 9.0, &lab, if red { 0xFF6060FF } else { 0xFFFFFFD0 });
+        }
+    }
+    // needle: tapered, accent coloured, red in the redline
+    let rv = l.rev.clamp(0.0, 1.0);
+    let an = a0 + sweep * rv;
+    let ncol = if rv > 0.78 { RED } else { grad(0.0) };
+    for k in 0..16 {
+        let f = k as f32 / 15.0;
+        let rr = r * (-0.12 + 0.98 * f);
+        p.dot(cx + an.cos() * rr, cy + an.sin() * rr, (8.0 - 5.0 * f) * sc, ncol);
+    }
+    p.dot(cx, cy, 14.0 * sc, 0x15171CFF);
+    p.dot(cx, cy, 7.0 * sc, ncol);
+    // gear (top), speed (bottom)
+    gear_box(p, cx - 11.0 * sc, cy - r * 0.50, sc, l.gear, grad(0.0));
+    let (dw, dh) = (24.0 * sc, 44.0 * sc);
+    seg_number(p, cx + dw * 1.7, cy + r * 0.18, dw, dh, l.v, 3, WHITE, DIMW, true);
+    p.text(cx - 14.0 * sc, cy + r * 0.18 + dh + 4.0 * sc, l.unit, 0xFFFFFFC0);
+}
+
+fn horizon(p: &mut Pen, l: &Lay) {
+    let sc = l.sc;
+    let (x, y, w) = (l.ax, l.ay + l.h * 0.2, l.w);
+    let h = l.h * 0.72;
+    p.panel(x, y, w, h, 6.0 * sc, bg_col());
+    // accent top edge
+    let n = 18;
+    for i in 0..n {
+        p.rect(x + 6.0 * sc + i as f32 * ((w - 12.0 * sc) / n as f32), y, (w - 12.0 * sc) / n as f32 + 1.0, 3.0 * sc, grad(i as f32 / n as f32));
+    }
+    let (dw, dh) = (54.0 * sc, 100.0 * sc);
+    let right = x + w - 112.0 * sc;
+    seg_number(p, right, y + 16.0 * sc, dw, dh, l.v, 3, WHITE, DIMW, true);
+    p.text(right + 12.0 * sc, y + 16.0 * sc + dh - 20.0 * sc, l.unit, 0xFFFFFFD0);
+    // gear
+    if l.gear != i32::MIN {
+        p.rect(right + 12.0 * sc, y + 16.0 * sc, 2.0 * sc, 50.0 * sc, grad(0.0));
+        gear_box(p, right + 26.0 * sc, y + 22.0 * sc, sc * 1.1, l.gear, grad(l.rev));
+    }
+    // rev segments with redline
+    let n = 40;
+    let bx = x + 14.0 * sc;
+    let sw = (w - 28.0 * sc) / n as f32;
+    let by = y + 16.0 * sc + dh + 18.0 * sc;
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        let col = if t < l.rev { if t > 0.82 { RED } else { grad(t) } } else if t > 0.82 { 0xFF2A2A30 } else { 0xFFFFFF22 };
+        let hgt = (7.0 + 5.0 * t) * sc;
+        p.rect(bx + i as f32 * sw, by + (12.0 * sc - hgt), (sw - 2.0).max(1.0), hgt, col);
+    }
+}
+
+fn minimal(p: &mut Pen, l: &Lay) {
+    let sc = l.sc;
+    let top = l.ay + l.h * 0.55;
+    let (x, w, h) = (l.ax, l.w, l.h * 0.42);
+    p.panel(x, top, w, h, 5.0 * sc, bg_col());
+    let (dw, dh) = (30.0 * sc, 54.0 * sc);
+    seg_number(p, x + w - 100.0 * sc, top + 10.0 * sc, dw, dh, l.v, 3, WHITE, DIMW, false);
+    p.text(x + w - 88.0 * sc, top + 10.0 * sc + dh - 18.0 * sc, l.unit, 0xFFFFFFC0);
+    if l.gear != i32::MIN {
+        p.rect(x + 12.0 * sc, top + 12.0 * sc, 3.0 * sc, 50.0 * sc, grad(l.frac));
+        gear_box(p, x + 24.0 * sc, top + 17.0 * sc, sc * 0.9, l.gear, 0xFFFFFFD0);
+    }
+    let n = 48;
+    let sw = (w - 24.0 * sc) / n as f32;
+    let y = top + dh + 22.0 * sc;
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        let col = if t < l.frac { grad(t) } else { 0xFFFFFF22 };
+        p.rect(x + 12.0 * sc + i as f32 * sw, y, (sw - 1.5).max(1.0), 7.0 * sc, col);
+    }
+}
+
+fn sport(p: &mut Pen, l: &Lay) {
+    let sc = l.sc;
+    let r = l.w.min(l.h) * 0.46;
+    let (cx, cy) = (l.ax + l.w * 0.5, l.ay + l.h * 0.56);
+    let (a0, sweep) = (0.75 * PI, 1.5 * PI);
+    p.disc(cx, cy, r * 0.80, 22, with_a(0x000000, (bg_col() as u8) / 2));
+    // inner tick ring
+    for i in 0..=10 {
+        let a = a0 + sweep * i as f32 / 10.0;
+        let rr = r * 0.80;
+        p.dot(cx + a.cos() * rr, cy + a.sin() * rr, 3.0 * sc, if i as f32 / 10.0 <= l.frac { 0xFFFFFFE0 } else { 0xFFFFFF50 });
+    }
+    // track + fill
+    let n = 56;
+    for i in 0..=n {
+        let t = i as f32 / n as f32;
+        let a = a0 + sweep * t;
+        let (px, py) = (cx + a.cos() * r, cy + a.sin() * r);
+        if t <= l.frac {
+            p.dot(px, py, 9.0 * sc, grad(t));
+        } else {
+            p.dot(px, py, 4.0 * sc, 0xFFFFFF30);
+        }
+    }
+    // glow at tip
+    let at = a0 + sweep * l.frac;
+    p.dot(cx + at.cos() * r, cy + at.sin() * r, 17.0 * sc, with_a(grad(l.frac), 0x50));
+    p.dot(cx + at.cos() * r, cy + at.sin() * r, 5.0 * sc, WHITE);
+    let (dw, dh) = (28.0 * sc, 52.0 * sc);
+    seg_number(p, cx + dw * 1.75, cy - dh * 0.75, dw, dh, l.v, 3, WHITE, DIMW, true);
+    p.text(cx - 14.0 * sc, cy + dh * 0.35, l.unit, 0xFFFFFFC0);
+    gear_box(p, cx - 10.0 * sc, cy + dh * 0.35 + 22.0 * sc, sc * 0.9, l.gear, grad(l.frac));
+}
+
+// ---------- plugin glue ----------
+fn on_init(ctx: PluginContext) -> Result<(), String> {
+    load_ini();
+    let menu = ctx
+        .register_submenu("Speedometer", "NFS Most Wanted / Forza Horizon style speedometer HUD")
+        .ok_or_else(|| "failed to register submenu".to_owned())?;
+    menu.on_toggle(
+        "Smooth overlay window",
+        "On = high quality anti-aliased overlay in its own transparent window (borderless/windowed). Off = built-in blocky overlay.",
+        USE_WIN.load(Relaxed),
+        |on| {
+            USE_WIN.store(on, Relaxed);
+            save_ini();
+        },
+    );
+    menu.on_toggle(
+        "Dial skin (PNG face + needle)",
+        "Most Wanted dial uses the white face + red needle PNGs (or your speedo_face.png / speedo_needle.png). Off = built-in vector dial.",
+        USE_SKIN.load(Relaxed),
+        |on| {
+            USE_SKIN.store(on, Relaxed);
+            save_ini();
+        },
+    );
+    menu.on_toggle("Show speedometer", "Master on/off for the HUD", SHOW.load(Relaxed), |on| {
+        SHOW.store(on, Relaxed);
+        save_ini();
+    });
+    menu.on_toggle(
+        "Only show in vehicle",
+        "On = HUD appears only while you are in a vehicle. Off = also shows on foot (speed only).",
+        ONLY_VEH.load(Relaxed),
+        |on| {
+            ONLY_VEH.store(on, Relaxed);
+            save_ini();
+        },
+    );
+    menu.on_slider(
+        "Style (0 Most Wanted, 1 Horizon, 2 Minimal, 3 Sport)",
+        "0 = Most Wanted dial, 1 = Horizon digital, 2 = Minimal bar, 3 = Sport arc",
+        STYLE.load(Relaxed) as f32,
+        0.0,
+        3.0,
+        1.0,
+        move |v| {
+            let s = (v.round() as u32).min(3);
+            STYLE.store(s, Relaxed);
+            ctx.log_info(&format!("speedo style: {}", STYLE_NAMES[s as usize]));
+            save_ini();
+        },
+    );
+    menu.on_toggle("Use MPH", "Off = km/h", MPH.load(Relaxed), |on| {
+        MPH.store(on, Relaxed);
+        if let Ok(mut st) = ST.lock() {
+            st.top_seen = 0.0;
+        }
+        save_ini();
+    });
+    menu.on_slider("Size %", "HUD scale, 50-160%", SIZE.load(Relaxed) as f32, 50.0, 160.0, 10.0, |v| {
+        SIZE.store((v.round() as u32).clamp(50, 160), Relaxed);
+        save_ini();
+    });
+    menu.on_slider(
+        "Position (0 right, 1 centre, 2 left)",
+        "0 = bottom right, 1 = bottom centre, 2 = bottom left",
+        POS.load(Relaxed) as f32,
+        0.0,
+        2.0,
+        1.0,
+        move |v| {
+            let s = (v.round() as u32).min(2);
+            POS.store(s, Relaxed);
+            ctx.log_info(&format!("speedo position: {}", POS_NAMES[s as usize]));
+            save_ini();
+        },
+    );
+    menu.on_slider(
+        "Gauge max (0 = auto)",
+        "Top of the gauge scale in km/h or mph. 0 picks a scale automatically.",
+        GAUGE_MAX.load(Relaxed) as f32,
+        0.0,
+        400.0,
+        20.0,
+        |v| {
+            let n = v.round() as u32;
+            GAUGE_MAX.store(if n < 160 { 0 } else { n.min(400) }, Relaxed);
+            save_ini();
+        },
+    );
+    menu.on_slider("Offset X (px)", "Nudge the HUD left/right from its anchor", OFF_X.load(Relaxed) as f32, -900.0, 900.0, 10.0, |v| {
+        OFF_X.store(v.round() as i32, Relaxed);
+        save_ini();
+    });
+    menu.on_slider("Offset Y (px)", "Nudge the HUD up/down (negative = up)", OFF_Y.load(Relaxed) as f32, -900.0, 900.0, 10.0, |v| {
+        OFF_Y.store(v.round() as i32, Relaxed);
+        save_ini();
+    });
+    menu.on_slider(
+        "Colour theme (0-6)",
+        "0 Cyan-Magenta, 1 Orange-Red, 2 Green-Yellow, 3 Blue-Cyan, 4 Purple-Pink, 5 Red, 6 White",
+        ACCENT.load(Relaxed) as f32,
+        0.0,
+        6.0,
+        1.0,
+        move |v| {
+            let i = (v.round() as u32).min(6);
+            ACCENT.store(i, Relaxed);
+            ctx.log_info(&format!("speedo colour: {}", ACCENT_NAMES[i as usize]));
+            save_ini();
+        },
+    );
+    menu.on_slider("Background opacity %", "0 = transparent, 100 = solid", BG.load(Relaxed) as f32, 0.0, 100.0, 10.0, |v| {
+        BG.store((v.round() as u32).min(100), Relaxed);
+        save_ini();
+    });
+    menu.on_toggle("Show gear", "Gear indicator on/off", SHOW_GEAR.load(Relaxed), |on| {
+        SHOW_GEAR.store(on, Relaxed);
+        save_ini();
+    });
+    menu.on_toggle("Show unit label", "KM/H or MPH label on/off", SHOW_UNIT.load(Relaxed), |on| {
+        SHOW_UNIT.store(on, Relaxed);
+        save_ini();
+    });
+    menu.on_action("Reset layout", "Position, offsets, size, opacity and theme back to defaults", || {
+        POS.store(0, Relaxed);
+        OFF_X.store(0, Relaxed);
+        OFF_Y.store(0, Relaxed);
+        SIZE.store(100, Relaxed);
+        BG.store(60, Relaxed);
+        ACCENT.store(6, Relaxed);
+        USE_SKIN.store(true, Relaxed);
+        save_ini();
+    });
+    menu.on_toggle(
+        "Real gear / RPM (experimental)",
+        "Reads the vehicle transmission component. Off = simulated gear and RPM.",
+        REAL.load(Relaxed),
+        |on| {
+            REAL.store(on, Relaxed);
+            CACHE_BAD.store(false, Relaxed);
+            save_ini();
+        },
+    );
+    #[cfg(windows)]
+    {
+        match win::start() {
+            Some(h) => {
+                *WIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+                WIN_OK.store(true, Relaxed);
+                ctx.log_info("speedo: smooth overlay window started");
+            }
+            None => ctx.log_info("speedo: overlay window failed, using built-in overlay"),
+        }
+    }
+    ctx.log_info("Speedometer plugin loaded");
+    Ok(())
+}
+
+fn on_tick(ctx: PluginContext) {
+    update(ctx);
+    draw(ctx);
+}
+
+/// Oldest plugin ABI this DLL needs (v2 = overlay draw API). Reporting the minimum, instead of the
+/// SDK crate's newest version, lets older hosts (supporting only 1..=5) load the DLL; newer hosts
+/// accept any version up to their own.
+const REQUIRED_API: u32 = 2;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn menyoo_plugin_init(
+    api: *const menyoo_plugin_sdk::MenyooPluginApi,
+    out_info: *mut menyoo_plugin_sdk::MenyooPluginInfo,
+) -> i32 {
+    let rc = unsafe {
+        menyoo_plugin_sdk::__private::init_entry(
+            api,
+            out_info,
+            c"Speedometer",
+            c"2.1.0",
+            c"you",
+            c"NFS Most Wanted / Forza Horizon style speedometer with four styles",
+            on_init,
+        )
+    };
+    if rc == 0 && !out_info.is_null() {
+        unsafe { (*out_info).api_version = REQUIRED_API };
+    }
+    rc
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn menyoo_plugin_tick() {
+    menyoo_plugin_sdk::__private::tick_entry(Some(on_tick));
+}
+
+fn on_shutdown(_ctx: PluginContext) {
+    WIN_OK.store(false, Relaxed);
+    #[cfg(windows)]
+    if let Some(mut h) = WIN.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        h.stop();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn menyoo_plugin_shutdown() {
+    menyoo_plugin_sdk::__private::shutdown_entry(Some(on_shutdown));
+}

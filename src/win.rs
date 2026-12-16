@@ -1,0 +1,301 @@
+//! Transparent click-through overlay window that presents the `gfx` renderer on top of the game.
+
+use std::ptr::{null, null_mut};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::gfx::{Gfx, Params};
+
+pub struct Handle {
+    stop: Arc<AtomicBool>,
+    th: Option<JoinHandle<()>>,
+}
+impl Handle {
+    pub fn stop(&mut self) {
+        self.stop.store(true, Relaxed);
+        if let Some(t) = self.th.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+struct Find {
+    pid: u32,
+    skip: HWND,
+    best: HWND,
+    area: i64,
+}
+unsafe extern "system" fn enum_cb(h: HWND, lp: LPARAM) -> BOOL {
+    unsafe {
+        let f = &mut *(lp as *mut Find);
+        if h == f.skip || IsWindowVisible(h) == 0 || !GetWindow(h, GW_OWNER).is_null() {
+            return 1;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        if pid != f.pid {
+            return 1;
+        }
+        let mut rc = std::mem::zeroed::<RECT>();
+        if GetClientRect(h, &mut rc) == 0 {
+            return 1;
+        }
+        let a = (rc.right - rc.left) as i64 * (rc.bottom - rc.top) as i64;
+        if a > f.area {
+            f.area = a;
+            f.best = h;
+        }
+        1
+    }
+}
+
+fn load_font() -> Option<Vec<u8>> {
+    let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    for f in ["segoeuib.ttf", "arialbd.ttf", "bahnschrift.ttf", "arial.ttf"] {
+        if let Ok(b) = std::fs::read(format!("{dir}\\Fonts\\{f}")) {
+            return Some(b);
+        }
+    }
+    None
+}
+
+fn load_png(name: &str) -> Option<tiny_skia::Pixmap> {
+    for dir in ["menyooStuff/plugins/", ""] {
+        if let Ok(b) = std::fs::read(format!("{dir}{name}")) {
+            if let Ok(p) = tiny_skia::Pixmap::decode_png(&b) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+struct Dib {
+    dc: HDC,
+    bmp: HBITMAP,
+    bits: *mut u8,
+    w: i32,
+    h: i32,
+}
+impl Dib {
+    unsafe fn new(w: i32, h: i32) -> Option<Self> {
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let mut bi = std::mem::zeroed::<BITMAPINFO>();
+            bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bi.bmiHeader.biWidth = w;
+            bi.bmiHeader.biHeight = -h;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            let mut bits: *mut core::ffi::c_void = null_mut();
+            let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bmp.is_null() || bits.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            SelectObject(dc, bmp as _);
+            Some(Self { dc, bmp, bits: bits as *mut u8, w, h })
+        }
+    }
+    unsafe fn free(&mut self) {
+        unsafe {
+            DeleteObject(self.bmp as _);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+pub fn start() -> Option<Handle> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let ok = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(AtomicBool::new(false));
+    let (s2, o2, r2) = (stop.clone(), ok.clone(), ready.clone());
+    let th = std::thread::Builder::new().name("speedo-overlay".into()).spawn(move || unsafe { run(s2, o2, r2) }).ok()?;
+    let t0 = Instant::now();
+    while !ready.load(Relaxed) && t0.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if ok.load(Relaxed) {
+        Some(Handle { stop, th: Some(th) })
+    } else {
+        stop.store(true, Relaxed);
+        let _ = th.join();
+        None
+    }
+}
+
+unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>) {
+    unsafe {
+        let hinst = GetModuleHandleW(null());
+        let cname = wide(&format!("SpeedoOverlay{}", GetCurrentProcessId()));
+        let mut wc = std::mem::zeroed::<WNDCLASSW>();
+        wc.lpfnWndProc = Some(DefWindowProcW);
+        wc.hInstance = hinst;
+        wc.lpszClassName = cname.as_ptr();
+        if RegisterClassW(&wc) == 0 {
+            ready.store(true, Relaxed);
+            return;
+        }
+        let title = wide("Speedometer overlay");
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            cname.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            8,
+            8,
+            null_mut(),
+            null_mut(),
+            hinst,
+            null(),
+        );
+        if hwnd.is_null() {
+            UnregisterClassW(cname.as_ptr(), hinst);
+            ready.store(true, Relaxed);
+            return;
+        }
+        ok.store(true, Relaxed);
+        ready.store(true, Relaxed);
+
+        let mut gfx = Gfx::new(load_font());
+        // user PNGs in menyooStuff/plugins win; otherwise the embedded defaults (white face, red needle)
+        gfx.face = load_png("speedo_face.png").or_else(|| tiny_skia::Pixmap::decode_png(include_bytes!("../assets/speedo_face_default.png")).ok());
+        gfx.needle = load_png("speedo_needle.png").or_else(|| tiny_skia::Pixmap::decode_png(include_bytes!("../assets/speedo_needle_default.png")).ok());
+        let mut dib: Option<Dib> = None;
+        let mut game: HWND = null_mut();
+        let mut visible = false;
+        let mut last_top = Instant::now();
+        let mut pm: Option<tiny_skia::Pixmap> = None;
+
+        while !stop.load(Relaxed) {
+            let mut msg = std::mem::zeroed::<MSG>();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(Duration::from_millis(8));
+
+            let snap = crate::SNAP.lock().ok().and_then(|g| *g);
+            let want = crate::SHOW.load(Relaxed) && crate::USE_WIN.load(Relaxed) && snap.is_some();
+            if !want {
+                if visible {
+                    ShowWindow(hwnd, SW_HIDE);
+                    visible = false;
+                }
+                continue;
+            }
+            let snap = snap.unwrap();
+
+            if game.is_null() || IsWindow(game) == 0 {
+                let mut f = Find { pid: GetCurrentProcessId(), skip: hwnd, best: null_mut(), area: 0 };
+                EnumWindows(Some(enum_cb), &mut f as *mut Find as LPARAM);
+                game = f.best;
+            }
+            if game.is_null() {
+                continue;
+            }
+            // only draw while the game is the active window
+            let fg = GetForegroundWindow();
+            if fg != game && fg != hwnd {
+                if visible {
+                    ShowWindow(hwnd, SW_HIDE);
+                    visible = false;
+                }
+                continue;
+            }
+            let mut rc = std::mem::zeroed::<RECT>();
+            GetClientRect(game, &mut rc);
+            let (cw, ch) = ((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1));
+            let mut origin = POINT { x: 0, y: 0 };
+            ClientToScreen(game, &mut origin);
+
+            let k = ch as f32 / 1080.0; // logical->pixels
+            let size = crate::SIZE.load(Relaxed) as f32 / 100.0;
+            let s = k * size;
+            let (w, h) = Gfx::canvas_size(s);
+            let (w, h) = (w as i32, h as i32);
+            let logical_w = cw as f32 / k;
+            let hud_w = crate::gfx::BASE_W * size;
+            let hud_h = crate::gfx::BASE_H * size;
+            let ax = match crate::POS.load(Relaxed) {
+                0 => logical_w - hud_w - 40.0,
+                1 => (logical_w - hud_w) * 0.5,
+                _ => 40.0,
+            } + crate::OFF_X.load(Relaxed) as f32;
+            let ay = 1080.0 - hud_h - 40.0 + crate::OFF_Y.load(Relaxed) as f32;
+            let wx = origin.x + (ax * k - crate::gfx::PAD * s).round() as i32;
+            let wy = origin.y + (ay * k - crate::gfx::PAD * s).round() as i32;
+
+            if dib.as_ref().is_none_or(|d| d.w != w || d.h != h) {
+                if let Some(mut d) = dib.take() {
+                    d.free();
+                }
+                dib = Dib::new(w, h);
+                pm = tiny_skia::Pixmap::new(w as u32, h as u32);
+            }
+            let (Some(d), Some(pmv)) = (dib.as_ref(), pm.as_mut()) else { continue };
+
+            let params = Params {
+                style: crate::STYLE.load(Relaxed),
+                speed: snap.speed,
+                gmax: snap.gmax,
+                rev: snap.rev,
+                gear: if crate::SHOW_GEAR.load(Relaxed) { snap.gear } else { i32::MIN },
+                unit: if !crate::SHOW_UNIT.load(Relaxed) {
+                    ""
+                } else if crate::MPH.load(Relaxed) {
+                    "MPH"
+                } else {
+                    "KM/H"
+                },
+                accent: crate::acc(),
+                bg: crate::BG.load(Relaxed) as f32 / 100.0,
+                skin: crate::USE_SKIN.load(Relaxed),
+            };
+            gfx.render(pmv, &params, s);
+            // RGBA premultiplied -> BGRA premultiplied
+            let src = pmv.data();
+            let dst = std::slice::from_raw_parts_mut(d.bits, (w * h * 4) as usize);
+            for (o, i) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                o[0] = i[2];
+                o[1] = i[1];
+                o[2] = i[0];
+                o[3] = i[3];
+            }
+
+            if !visible || last_top.elapsed() > Duration::from_secs(1) {
+                SetWindowPos(hwnd, HWND_TOPMOST, wx, wy, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                visible = true;
+                last_top = Instant::now();
+            }
+            let pt_dst = POINT { x: wx, y: wy };
+            let sz = SIZE { cx: w, cy: h };
+            let pt_src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            UpdateLayeredWindow(hwnd, null_mut(), &pt_dst, &sz, d.dc, &pt_src, 0, &blend, ULW_ALPHA);
+        }
+        if let Some(mut d) = dib.take() {
+            d.free();
+        }
+        DestroyWindow(hwnd);
+        UnregisterClassW(cname.as_ptr(), hinst);
+    }
+}

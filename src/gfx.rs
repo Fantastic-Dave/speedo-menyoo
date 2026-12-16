@@ -1,0 +1,529 @@
+//! Smooth anti-aliased renderer (tiny-skia + fontdue). Platform independent so it can be
+//! previewed offline; `win.rs` presents the result in a transparent overlay window.
+
+use std::collections::HashMap;
+use std::f32::consts::PI;
+
+use tiny_skia::*;
+
+pub const BASE_W: f32 = 360.0;
+pub const BASE_H: f32 = 300.0;
+pub const PAD: f32 = 28.0;
+
+type Rgb = (u8, u8, u8);
+
+#[derive(Clone, Copy)]
+pub struct Params {
+    pub style: u32,
+    pub speed: f32, // already in display unit
+    pub gmax: f32,
+    pub rev: f32,
+    pub gear: i32, // i32::MIN = hidden
+    pub unit: &'static str,
+    pub accent: (Rgb, Rgb),
+    pub bg: f32, // 0..1
+    pub skin: bool, // use PNG face/needle in the dial style
+}
+
+pub struct Gfx {
+    font: Option<fontdue::Font>,
+    cache: HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>,
+    pub face: Option<Pixmap>,
+    pub needle: Option<Pixmap>,
+}
+
+const RED: Rgb = (255, 52, 52);
+const WHITE: Rgb = (244, 246, 250);
+
+fn color(c: Rgb, a: f32) -> Color {
+    Color::from_rgba8(c.0, c.1, c.2, (a.clamp(0.0, 1.0) * 255.0) as u8)
+}
+fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
+    (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+}
+fn solid(c: Rgb, a: f32) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(color(c, a));
+    p.anti_alias = true;
+    p
+}
+fn pt(x: f32, y: f32) -> Point {
+    Point::from_xy(x, y)
+}
+fn lin(x0: f32, y0: f32, x1: f32, y1: f32, stops: Vec<(f32, Color)>) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.anti_alias = true;
+    let st: Vec<GradientStop> = stops.into_iter().map(|(o, c)| GradientStop::new(o, c)).collect();
+    if let Some(sh) = LinearGradient::new(pt(x0, y0), pt(x1, y1), st, SpreadMode::Pad, Transform::identity()) {
+        p.shader = sh;
+    }
+    p
+}
+fn stroke(w: f32, round: bool) -> Stroke {
+    Stroke { width: w, line_cap: if round { LineCap::Round } else { LineCap::Butt }, line_join: LineJoin::Round, ..Stroke::default() }
+}
+fn arc(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Option<Path> {
+    let n = (((a1 - a0).abs() / (PI / 90.0)).ceil() as usize).max(2);
+    let mut pb = PathBuilder::new();
+    for i in 0..=n {
+        let a = a0 + (a1 - a0) * i as f32 / n as f32;
+        let (x, y) = (cx + a.cos() * r, cy + a.sin() * r);
+        if i == 0 { pb.move_to(x, y) } else { pb.line_to(x, y) }
+    }
+    pb.finish()
+}
+fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    let r = r.min(w * 0.5).min(h * 0.5);
+    let k = r * 0.5523;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+/// Drawing surface in logical units (scaled + padded onto the pixmap).
+struct Cv<'a> {
+    pm: &'a mut Pixmap,
+    tf: Transform,
+}
+impl Cv<'_> {
+    fn fill(&mut self, p: &Option<Path>, paint: &Paint) {
+        if let Some(p) = p {
+            self.pm.fill_path(p, paint, FillRule::Winding, self.tf, None);
+        }
+    }
+    fn stroke(&mut self, p: &Option<Path>, paint: &Paint, w: f32, round: bool) {
+        if let Some(p) = p {
+            self.pm.stroke_path(p, paint, &stroke(w, round), self.tf, None);
+        }
+    }
+    fn circle(&mut self, cx: f32, cy: f32, r: f32, paint: &Paint) {
+        let p = PathBuilder::from_circle(cx, cy, r);
+        self.fill(&p, paint);
+    }
+    fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, paint: &Paint, w: f32) {
+        let mut pb = PathBuilder::new();
+        pb.move_to(x0, y0);
+        pb.line_to(x1, y1);
+        let p = pb.finish();
+        self.stroke(&p, paint, w, false);
+    }
+}
+
+impl Gfx {
+    pub fn new(font_bytes: Option<Vec<u8>>) -> Self {
+        let font = font_bytes.and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
+        Self { font, cache: HashMap::new(), face: None, needle: None }
+    }
+
+    pub fn canvas_size(s: f32) -> (u32, u32) {
+        (((BASE_W + 2.0 * PAD) * s).ceil() as u32, ((BASE_H + 2.0 * PAD) * s).ceil() as u32)
+    }
+
+    fn glyph(&mut self, ch: char, px: u32) -> Option<&(fontdue::Metrics, Vec<u8>)> {
+        let font = self.font.as_ref()?;
+        Some(self.cache.entry((ch, px)).or_insert_with(|| font.rasterize(ch, px as f32)))
+    }
+
+    /// Tabular width of a digit at `px`.
+    fn digit_adv(&mut self, px: u32) -> f32 {
+        let mut m = 0.0f32;
+        for d in '0'..='9' {
+            if let Some((mt, _)) = self.glyph(d, px) {
+                m = m.max(mt.advance_width);
+            }
+        }
+        m
+    }
+
+    fn measure(&mut self, t: &str, px: u32, tab: bool) -> f32 {
+        let da = if tab { self.digit_adv(px) } else { 0.0 };
+        t.chars().map(|c| if tab && c.is_ascii_digit() { da } else { self.glyph(c, px).map_or(0.0, |g| g.0.advance_width) }).sum()
+    }
+
+    /// `x,y` in canvas pixels; y is the baseline. align: 0 left, 1 centre, 2 right.
+    #[allow(clippy::too_many_arguments)]
+    fn text(&mut self, pm: &mut Pixmap, t: &str, x: f32, y: f32, px: f32, col: Rgb, a: f32, shear: f32, align: u8, tab: bool) {
+        if self.font.is_none() || t.is_empty() {
+            return;
+        }
+        let pxi = px.round().max(6.0) as u32;
+        let wtot = self.measure(t, pxi, tab);
+        let mut pen = match align {
+            1 => x - wtot * 0.5,
+            2 => x - wtot,
+            _ => x,
+        };
+        let da = if tab { self.digit_adv(pxi) } else { 0.0 };
+        let (w, h) = (pm.width() as i32, pm.height() as i32);
+        let data = pm.data_mut();
+        for ch in t.chars() {
+            let Some((m, bmp)) = self.glyph(ch, pxi).map(|g| (g.0, g.1.clone())) else { continue };
+            let adv = if tab && ch.is_ascii_digit() { da } else { m.advance_width };
+            let gx0 = pen + if tab && ch.is_ascii_digit() { (da - m.advance_width) * 0.5 } else { 0.0 } + m.xmin as f32;
+            let gy0 = y - m.height as f32 - m.ymin as f32;
+            for row in 0..m.height {
+                let py = (gy0 + row as f32).round() as i32;
+                if py < 0 || py >= h {
+                    continue;
+                }
+                let sx = ((y - py as f32) * shear).round() as i32;
+                for colx in 0..m.width {
+                    let cov = bmp[row * m.width + colx] as f32 / 255.0;
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let pxx = (gx0 + colx as f32).round() as i32 + sx;
+                    if pxx < 0 || pxx >= w {
+                        continue;
+                    }
+                    let i = ((py * w + pxx) * 4) as usize;
+                    let sa = cov * a;
+                    for (k, c) in [col.0, col.1, col.2].into_iter().enumerate() {
+                        let d = data[i + k] as f32;
+                        data[i + k] = (c as f32 * sa + d * (1.0 - sa)).min(255.0) as u8;
+                    }
+                    let da_ = data[i + 3] as f32;
+                    data[i + 3] = (255.0 * sa + da_ * (1.0 - sa)).min(255.0) as u8;
+                }
+            }
+            pen += adv;
+        }
+    }
+
+    pub fn render(&mut self, pm: &mut Pixmap, p: &Params, s: f32) {
+        pm.fill(Color::TRANSPARENT);
+        let tf = Transform::from_scale(s, s).post_translate(PAD * s, PAD * s);
+        match p.style.min(3) {
+            0 => self.dial(pm, tf, p, s),
+            1 => self.horizon(pm, tf, p, s),
+            2 => self.minimal(pm, tf, p, s),
+            _ => self.sport(pm, tf, p, s),
+        }
+    }
+
+    fn tx(&mut self, pm: &mut Pixmap, s: f32, t: &str, x: f32, y: f32, size: f32, col: Rgb, a: f32, shear: f32, align: u8, tab: bool) {
+        // soft shadow then text (logical coords -> canvas px)
+        let (px, py) = ((PAD + x) * s, (PAD + y) * s);
+        self.text(pm, t, px + 2.0 * s, py + 2.0 * s, size * s, (0, 0, 0), a * 0.45, shear, align, tab);
+        self.text(pm, t, px, py, size * s, col, a, shear, align, tab);
+    }
+
+    fn gear_str(g: i32) -> String {
+        match g {
+            -1 => "R".into(),
+            0 => "N".into(),
+            n => n.to_string(),
+        }
+    }
+
+    /// Generates a dial face PNG (square, `px` wide) matching the built-in Most Wanted face.
+    pub fn make_face(&mut self, px: u32, accent: (Rgb, Rgb), bg: f32) -> Pixmap {
+        let mut pm = Pixmap::new(px, px).unwrap();
+        let k = px as f32 / 280.0;
+        let tf = Transform::from_scale(k, k);
+        let (c0, c1) = accent;
+        let (r, cx, cy) = (140.0, 140.0, 140.0);
+        let (a0, sweep) = (0.75 * PI, 1.5 * PI);
+        {
+            let mut cv = Cv { pm: &mut pm, tf };
+            let rim = lin(0.0, 0.0, 0.0, 280.0, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]);
+            cv.circle(cx, cy, r, &rim);
+            let mut face = Paint::default();
+            face.anti_alias = true;
+            if let Some(sh) = RadialGradient::new(
+                pt(cx, cy - 30.0),
+                pt(cx, cy - 30.0),
+                r * 1.1,
+                vec![GradientStop::new(0.0, color((34, 40, 52), 0.55 + 0.45 * bg)), GradientStop::new(1.0, color((6, 8, 12), 0.65 + 0.35 * bg))],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                face.shader = sh;
+            }
+            cv.circle(cx, cy, r - 5.0, &face);
+            let ring = arc(cx, cy, r - 5.5, 0.0, 2.0 * PI);
+            cv.stroke(&ring, &solid(WHITE, 0.10), 1.2, false);
+            let gloss = arc(cx, cy, r - 12.0, 1.15 * PI, 1.85 * PI);
+            cv.stroke(&gloss, &solid(WHITE, 0.07), 10.0, true);
+            let band = arc(cx, cy, r * 0.885, a0 + sweep * 0.78, a0 + sweep);
+            cv.stroke(&band, &solid(RED, 0.95), 5.0, false);
+            for i in 0..=18 {
+                let t = i as f32 / 18.0;
+                let a = a0 + sweep * t;
+                let major = i % 2 == 0;
+                let (ri, ro) = if major { (r * 0.76, r * 0.93) } else { (r * 0.84, r * 0.93) };
+                let col = if t > 0.78 { RED } else { WHITE };
+                cv.line(cx + a.cos() * ri, cy + a.sin() * ri, cx + a.cos() * ro, cy + a.sin() * ro, &solid(col, if major { 0.95 } else { 0.6 }), if major { 3.0 } else { 1.6 });
+            }
+        }
+        for i in 0..=9 {
+            let a = a0 + sweep * i as f32 / 9.0;
+            let red = i as f32 / 9.0 > 0.78;
+            let (x, y) = ((cx + a.cos() * r * 0.70) * k, (cy + a.sin() * r * 0.70 + 6.0) * k);
+            self.text(&mut pm, &i.to_string(), x, y, 16.0 * k, if red { RED } else { WHITE }, 0.9, 0.0, 1, false);
+        }
+        pm
+    }
+
+    /// Generates a needle PNG: square, pointing up, pivot at the image centre.
+    pub fn make_needle(px: u32, accent: (Rgb, Rgb)) -> Pixmap {
+        let mut pm = Pixmap::new(px, px).unwrap();
+        let k = px as f32 / 280.0;
+        let tf = Transform::from_scale(k, k);
+        let (cx, cy, r) = (140.0, 140.0, 140.0);
+        let ncol = accent.0;
+        let mut cv = Cv { pm: &mut pm, tf };
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx, cy - r * 0.90);
+        pb.line_to(cx + 5.0, cy);
+        pb.line_to(cx + 3.0, cy + r * 0.16);
+        pb.line_to(cx - 3.0, cy + r * 0.16);
+        pb.line_to(cx - 5.0, cy);
+        pb.close();
+        let path = pb.finish();
+        cv.line(cx, cy + r * 0.12, cx, cy - r * 0.90, &solid(ncol, 0.18), 14.0);
+        cv.fill(&path, &solid(ncol, 1.0));
+        pm
+    }
+
+    // ---------------- Most Wanted dial ----------------
+    fn dial(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+        let (c0, c1) = p.accent;
+        let r = 140.0;
+        let (cx, cy) = (BASE_W * 0.5, BASE_H * 0.5);
+        let (a0, sweep) = (0.75 * PI, 1.5 * PI);
+        let rv = p.rev.clamp(0.0, 1.0);
+        let in_red = rv > 0.78;
+        {
+            let mut cv = Cv { pm, tf };
+            if let Some(face) = if p.skin { self.face.clone() } else { None } {
+                let k = 2.0 * r / face.width() as f32;
+                let t = Transform::from_scale(k, k).post_translate(cx - r, cy - r).post_concat(tf);
+                cv.pm.draw_pixmap(0, 0, face.as_ref(), &PixmapPaint::default(), t, None);
+            } else {
+                cv.circle(cx, cy, r + 7.0, &solid((0, 0, 0), 0.30));
+                cv.circle(cx, cy, r + 3.0, &solid((0, 0, 0), 0.30));
+                // rim
+                let rim = lin(0.0, cy - r, 0.0, cy + r, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]);
+                cv.circle(cx, cy, r, &rim);
+                // face
+                let mut face = Paint::default();
+                face.anti_alias = true;
+                if let Some(sh) = RadialGradient::new(
+                    pt(cx, cy - 30.0),
+                    pt(cx, cy - 30.0),
+                    r * 1.1,
+                    vec![GradientStop::new(0.0, color((34, 40, 52), 0.55 + 0.45 * p.bg)), GradientStop::new(1.0, color((6, 8, 12), 0.65 + 0.35 * p.bg))],
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                ) {
+                    face.shader = sh;
+                }
+                cv.circle(cx, cy, r - 5.0, &face);
+                // inner ring + gloss
+                let ring = arc(cx, cy, r - 5.5, 0.0, 2.0 * PI);
+                cv.stroke(&ring, &solid(WHITE, 0.10), 1.2, false);
+                let gloss = arc(cx, cy, r - 12.0, 1.15 * PI, 1.85 * PI);
+                cv.stroke(&gloss, &solid(WHITE, 0.07), 10.0, true);
+                // redline band
+                let band = arc(cx, cy, r * 0.885, a0 + sweep * 0.78, a0 + sweep);
+                cv.stroke(&band, &solid(RED, 0.95), 5.0, false);
+                // ticks
+                for i in 0..=18 {
+                    let t = i as f32 / 18.0;
+                    let a = a0 + sweep * t;
+                    let major = i % 2 == 0;
+                    let (ri, ro) = if major { (r * 0.76, r * 0.93) } else { (r * 0.84, r * 0.93) };
+                    let col = if t > 0.78 { RED } else { WHITE };
+                    cv.line(cx + a.cos() * ri, cy + a.sin() * ri, cx + a.cos() * ro, cy + a.sin() * ro, &solid(col, if major { 0.95 } else { 0.6 }), if major { 3.0 } else { 1.6 });
+                }
+            }
+        }
+        if !(p.skin && self.face.is_some()) {
+            for i in 0..=9 {
+                let a = a0 + sweep * i as f32 / 9.0;
+                let red = i as f32 / 9.0 > 0.78;
+                self.tx(pm, s, &i.to_string(), cx + a.cos() * r * 0.70, cy + a.sin() * r * 0.70 + 6.0, 16.0, if red { RED } else { WHITE }, 0.9, 0.0, 1, false);
+            }
+        }
+        // needle
+        let an = a0 + sweep * rv;
+        let ncol = if in_red { RED } else { c0 };
+        {
+            let mut cv = Cv { pm, tf };
+            if let Some(nd) = if p.skin { self.needle.clone() } else { None } {
+                let k = 2.0 * r / nd.height() as f32;
+                let t = Transform::from_translate(-(nd.width() as f32) * 0.5, -(nd.height() as f32) * 0.5)
+                    .post_scale(k, k)
+                    .post_concat(Transform::from_rotate((an + PI * 0.5).to_degrees()))
+                    .post_translate(cx, cy)
+                    .post_concat(tf);
+                cv.pm.draw_pixmap(0, 0, nd.as_ref(), &PixmapPaint::default(), t, None);
+            } else {
+                let (ca, sa) = (an.cos(), an.sin());
+                let (nx, ny) = (-sa, ca);
+                let tip = (cx + ca * r * 0.90, cy + sa * r * 0.90);
+                let tail = (cx - ca * r * 0.16, cy - sa * r * 0.16);
+                let hw = 5.0;
+                let mut pb = PathBuilder::new();
+                pb.move_to(tip.0, tip.1);
+                pb.line_to(cx + nx * hw, cy + ny * hw);
+                pb.line_to(tail.0 + nx * 3.0, tail.1 + ny * 3.0);
+                pb.line_to(tail.0 - nx * 3.0, tail.1 - ny * 3.0);
+                pb.line_to(cx - nx * hw, cy - ny * hw);
+                pb.close();
+                let path = pb.finish();
+                cv.line(cx, cy, tip.0, tip.1, &solid(ncol, 0.18), 14.0);
+                cv.fill(&path, &solid(ncol, 1.0));
+            }
+            cv.circle(cx, cy, 13.0, &solid((14, 16, 20), 1.0));
+            cv.circle(cx, cy, 13.0, &solid(ncol, 0.0));
+            let ring = arc(cx, cy, 13.0, 0.0, 2.0 * PI);
+            cv.stroke(&ring, &solid(ncol, 1.0), 2.5, false);
+            cv.circle(cx, cy, 4.0, &solid(WHITE, 0.9));
+        }
+        if p.gear != i32::MIN {
+            self.tx(pm, s, &Self::gear_str(p.gear), cx, cy - 44.0, 44.0, c0, 1.0, 0.18, 1, false);
+        }
+        let v = format!("{}", p.speed.round().max(0.0) as u32);
+        self.tx(pm, s, &v, cx, cy + 76.0, 54.0, WHITE, 1.0, 0.18, 1, true);
+        self.tx(pm, s, p.unit, cx, cy + 98.0, 14.0, WHITE, 0.75, 0.0, 1, false);
+    }
+
+    // ---------------- Horizon ----------------
+    fn horizon(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+        let (c0, c1) = p.accent;
+        let (x, y, w, h) = (0.0, 62.0, BASE_W, 214.0);
+        let rv = p.rev.clamp(0.0, 1.0);
+        {
+            let mut cv = Cv { pm, tf };
+            let panel = rrect(x, y, w, h, 18.0);
+            cv.fill(&rrect(x + 2.0, y + 4.0, w, h, 18.0), &solid((0, 0, 0), 0.25));
+            let bg = lin(0.0, y, 0.0, y + h, vec![(0.0, color((24, 28, 38), 0.55 + 0.45 * p.bg)), (1.0, color((6, 8, 12), 0.70 + 0.30 * p.bg))]);
+            cv.fill(&panel, &bg);
+            cv.stroke(&panel, &solid(WHITE, 0.12), 1.2, false);
+            let top = rrect(x + 14.0, y + 1.0, w - 28.0, 4.0, 2.0);
+            cv.fill(&top, &lin(x, 0.0, x + w, 0.0, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]));
+            // gear box
+            if p.gear != i32::MIN {
+                let gb = rrect(w - 80.0, y + 28.0, 58.0, 74.0, 10.0);
+                cv.fill(&gb, &solid((0, 0, 0), 0.35));
+                cv.stroke(&gb, &lin(0.0, y, 0.0, y + h, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]), 2.0, false);
+            }
+            // rev bar
+            let (bx, by, bw, bh) = (22.0, y + h - 40.0, w - 44.0, 14.0);
+            cv.fill(&rrect(bx, by, bw, bh, 7.0), &solid(WHITE, 0.12));
+            if rv > 0.01 {
+                let fw = (bw * rv).max(bh);
+                let fill = rrect(bx, by, fw, bh, 7.0);
+                cv.fill(&fill, &lin(bx, 0.0, bx + bw, 0.0, vec![(0.0, color(c0, 1.0)), (0.80, color(c1, 1.0)), (0.82, color(RED, 1.0)), (1.0, color(RED, 1.0))]));
+            }
+            for i in 1..20 {
+                let xx = bx + bw * i as f32 / 20.0;
+                cv.line(xx, by, xx, by + bh, &solid((0, 0, 0), 0.55), 1.6);
+            }
+            cv.line(bx + bw * 0.82, by - 4.0, bx + bw * 0.82, by + bh + 4.0, &solid(RED, 0.9), 2.0);
+        }
+        let v = format!("{}", p.speed.round().max(0.0) as u32);
+        self.tx(pm, s, &v, w - 96.0, y + 126.0, 112.0, WHITE, 1.0, 0.18, 2, true);
+        self.tx(pm, s, p.unit, w - 96.0, y + 150.0, 16.0, WHITE, 0.8, 0.0, 2, false);
+        if p.gear != i32::MIN {
+            self.tx(pm, s, &Self::gear_str(p.gear), w - 51.0, y + 85.0, 54.0, mix(c0, c1, rv), 1.0, 0.18, 1, false);
+        }
+    }
+
+    // ---------------- Minimal ----------------
+    fn minimal(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+        let (c0, c1) = p.accent;
+        let (x, y, w, h) = (0.0, 150.0, BASE_W, 124.0);
+        let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
+        {
+            let mut cv = Cv { pm, tf };
+            let panel = rrect(x, y, w, h, 14.0);
+            cv.fill(&panel, &lin(0.0, y, 0.0, y + h, vec![(0.0, color((24, 28, 38), 0.55 + 0.45 * p.bg)), (1.0, color((6, 8, 12), 0.70 + 0.30 * p.bg))]));
+            cv.stroke(&panel, &solid(WHITE, 0.12), 1.2, false);
+            let (bx, by, bw, bh) = (18.0, y + h - 30.0, w - 36.0, 10.0);
+            cv.fill(&rrect(bx, by, bw, bh, 5.0), &solid(WHITE, 0.12));
+            if fr > 0.01 {
+                cv.fill(&rrect(bx, by, (bw * fr).max(bh), bh, 5.0), &lin(bx, 0.0, bx + bw, 0.0, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]));
+            }
+            if p.gear != i32::MIN {
+                cv.fill(&rrect(18.0, y + 18.0, 4.0, 52.0, 2.0), &solid(mix(c0, c1, fr), 1.0));
+            }
+        }
+        let v = format!("{}", p.speed.round().max(0.0) as u32);
+        self.tx(pm, s, &v, w - 100.0, y + 74.0, 70.0, WHITE, 1.0, 0.18, 2, true);
+        self.tx(pm, s, p.unit, w - 90.0, y + 74.0, 16.0, WHITE, 0.8, 0.0, 0, false);
+        if p.gear != i32::MIN {
+            self.tx(pm, s, &Self::gear_str(p.gear), 36.0, y + 62.0, 44.0, WHITE, 0.95, 0.18, 0, false);
+        }
+    }
+
+    // ---------------- Sport arc ----------------
+    fn sport(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+        let (c0, c1) = p.accent;
+        let r = 122.0;
+        let (cx, cy) = (BASE_W * 0.5, BASE_H * 0.54);
+        let (a0, sweep) = (0.75 * PI, 1.5 * PI);
+        let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
+        {
+            let mut cv = Cv { pm, tf };
+            let mut disc = Paint::default();
+            disc.anti_alias = true;
+            if let Some(sh) = RadialGradient::new(
+                pt(cx, cy),
+                pt(cx, cy),
+                r,
+                vec![GradientStop::new(0.0, color((10, 12, 18), 0.35 + 0.55 * p.bg)), GradientStop::new(1.0, color((0, 0, 0), 0.35 + 0.55 * p.bg))],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                disc.shader = sh;
+            }
+            cv.circle(cx, cy, r - 6.0, &disc);
+            let track = arc(cx, cy, r, a0, a0 + sweep);
+            cv.stroke(&track, &solid(WHITE, 0.14), 14.0, true);
+            // gradient fill from small segments
+            let n = 90;
+            let upto = (fr * n as f32).ceil() as i32;
+            for i in 0..upto {
+                let t0 = i as f32 / n as f32;
+                let t1 = ((i + 1) as f32 / n as f32).min(fr);
+                let seg = arc(cx, cy, r, a0 + sweep * t0, a0 + sweep * t1 + 0.004);
+                cv.stroke(&seg, &solid(mix(c0, c1, t0), 1.0), 14.0, false);
+            }
+            if fr > 0.0 {
+                let cap = |t: f32| (cx + (a0 + sweep * t).cos() * r, cy + (a0 + sweep * t).sin() * r);
+                let (sx, sy) = cap(0.0);
+                cv.circle(sx, sy, 7.0, &solid(c0, 1.0));
+                let (ex, ey) = cap(fr);
+                cv.circle(ex, ey, 7.0, &solid(mix(c0, c1, fr), 1.0));
+                cv.circle(ex, ey, 17.0, &solid(mix(c0, c1, fr), 0.22));
+                cv.circle(ex, ey, 3.5, &solid(WHITE, 1.0));
+            }
+            for i in 0..=10 {
+                let t = i as f32 / 10.0;
+                let a = a0 + sweep * t;
+                let rr = r - 17.0;
+                cv.line(cx + a.cos() * rr, cy + a.sin() * rr, cx + a.cos() * (rr - 6.0), cy + a.sin() * (rr - 6.0), &solid(WHITE, if t <= fr { 0.9 } else { 0.35 }), 2.0);
+            }
+        }
+        let v = format!("{}", p.speed.round().max(0.0) as u32);
+        self.tx(pm, s, &v, cx, cy + 14.0, 76.0, WHITE, 1.0, 0.18, 1, true);
+        self.tx(pm, s, p.unit, cx, cy + 38.0, 15.0, WHITE, 0.8, 0.0, 1, false);
+        if p.gear != i32::MIN {
+            self.tx(pm, s, &Self::gear_str(p.gear), cx, cy + 82.0, 38.0, mix(c0, c1, fr), 1.0, 0.18, 1, false);
+        }
+    }
+}

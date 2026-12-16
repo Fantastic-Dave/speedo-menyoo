@@ -1,0 +1,26 @@
+[package]
+name = "speedo-menyoo"
+version = "2.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Speedometer HUD plugin for Menyoo DX12 (Most Wanted dial, Horizon, Minimal, Sport)"
+
+[lib]
+name = "speedo_menyoo"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+menyoo-plugin-sdk = { git = "https://github.com/joeplenty/menyoo-dx12", rev = "b84e4534638f5a5e1e813c727aaec887218ba54e" }
+tiny-skia = "0.11"
+fontdue = "0.9"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
+
+[profile.release]
+opt-level = 2
+lto = true
+strip = true
+panic = "unwind"
