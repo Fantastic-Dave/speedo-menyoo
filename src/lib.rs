@@ -34,6 +34,8 @@ static ACCENT: AtomicU32 = AtomicU32::new(6);
 pub(crate) static BG: AtomicU32 = AtomicU32::new(60);
 pub(crate) static SHOW_GEAR: AtomicBool = AtomicBool::new(true);
 pub(crate) static SHOW_UNIT: AtomicBool = AtomicBool::new(true);
+pub(crate) static GAME_WH: AtomicU32 = AtomicU32::new(0); // (w << 16) | h of the game window, set by the overlay thread
+pub(crate) static FONT_OK: AtomicBool = AtomicBool::new(false);
 pub(crate) static AIR_UNIT: AtomicU32 = AtomicU32::new(0); // 0 knots, 1 km/h, 2 mph (aircraft + boats)
 pub(crate) static AIRSEA_UI: AtomicBool = AtomicBool::new(true);
 pub(crate) static SKIN_ID: AtomicU32 = AtomicU32::new(0);
@@ -57,6 +59,9 @@ pub(crate) struct Snap {
     pub vs_full: f32,
     pub vs_unit: &'static str,
     pub heading: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    pub att: bool,
 }
 pub(crate) static SNAP: Mutex<Option<Snap>> = Mutex::new(None);
 #[cfg(windows)]
@@ -76,6 +81,10 @@ struct State {
     vs: f32,
     heading: f32,
     alt: f32,
+    pitch: f32,
+    roll: f32,
+    att: bool,
+    type_byte: i32,
 }
 static ST: Mutex<State> = Mutex::new(State {
     last_pos: None,
@@ -90,6 +99,10 @@ static ST: Mutex<State> = Mutex::new(State {
     vs: 0.0,
     heading: 0.0,
     alt: 0.0,
+    pitch: 0.0,
+    roll: 0.0,
+    att: false,
+    type_byte: -1,
 });
 
 // ---------- settings persistence (best effort) ----------
@@ -378,18 +391,43 @@ fn simulate(frac: f32) -> (f32, i32) {
 /// 0 = ground vehicle, 1 = plane, 2 = helicopter / blimp, 3 = boat / submarine.
 /// Reads `CVehicleModelInfo` vehicle type (0 car, 1 plane, 2 quad, 5 heli, 6 blimp, 7 bike, 8 bicycle,
 /// 9 boat, 10 canoe, 11 rowing boat, 15 submarine) the same way Menyoo does.
-fn vehicle_kind(ctx: &PluginContext, veh: u64) -> u8 {
+fn vehicle_kind(ctx: &PluginContext, veh: u64) -> (u8, i32) {
     let off = ctx.lookup_rva("model_info_veh_type").filter(|&o| o < 0x1000).unwrap_or(0x1dc);
-    let Some(mi) = ctx.safe_read::<u64>(veh + 0x20) else { return 0 };
+    let Some(mi) = ctx.safe_read::<u64>(veh + 0x20) else { return (0, -1) };
     if mi < 0x10000 {
-        return 0;
+        return (0, -1);
     }
-    match ctx.safe_read::<u8>(mi + off) {
+    let t = ctx.safe_read::<u8>(mi + off);
+    let k = match t {
         Some(1) => 1,
         Some(5) | Some(6) => 2,
         Some(9) | Some(10) | Some(11) | Some(15) => 3,
         _ => 0,
+    };
+    (k, t.map_or(-1, |v| v as i32))
+}
+
+/// (heading, pitch, roll) in degrees from the vehicle's world matrix (right/forward/up vectors,
+/// same offsets Menyoo uses). Returns None if the matrix looks invalid.
+fn read_attitude(ctx: &PluginContext, veh: u64) -> Option<(f32, f32, f32)> {
+    let ro = ctx.lookup_rva("ped_right_vec").filter(|&o| o < 0x400).unwrap_or(0x40);
+    let fo = ctx.lookup_rva("ped_forward_vec").filter(|&o| o < 0x400).unwrap_or(0x50);
+    let uo = ctx.lookup_rva("ped_up_vec").filter(|&o| o < 0x400).unwrap_or(0x60);
+    let r = ctx.safe_read::<[f32; 3]>(veh + ro)?;
+    let f = ctx.safe_read::<[f32; 3]>(veh + fo)?;
+    let u = ctx.safe_read::<[f32; 3]>(veh + uo)?;
+    let len = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let ok = |v: [f32; 3]| v.iter().all(|c| c.is_finite()) && (0.9..1.1).contains(&len(v));
+    if !ok(r) || !ok(f) || !ok(u) {
+        return None;
     }
+    if (r[0] * f[0] + r[1] * f[1] + r[2] * f[2]).abs() > 0.1 {
+        return None;
+    }
+    let heading = f[0].atan2(f[1]).to_degrees().rem_euclid(360.0);
+    let pitch = f[2].clamp(-1.0, 1.0).asin().to_degrees();
+    let roll = (-r[2]).atan2(u[2]).to_degrees();
+    Some((heading, pitch, roll))
 }
 
 fn eff_kind(st_kind: u8) -> u8 {
@@ -452,7 +490,9 @@ fn update(ctx: PluginContext) {
         st.speed = 0.0;
         st.top_seen = 0.0;
         st.vs = 0.0;
-        st.kind = if in_veh.is_some() { vehicle_kind(&ctx, veh) } else { 0 };
+        let (k, tb) = if in_veh.is_some() { vehicle_kind(&ctx, veh) } else { (0, -1) };
+        st.kind = k;
+        st.type_byte = tb;
     }
     match (st.last_pos, st.last_t) {
         (Some(lp), Some(lt)) => {
@@ -466,7 +506,7 @@ fn update(ctx: PluginContext) {
                     let vz = (pos[2] - lp[2]) / dt;
                     st.vs += (vz - st.vs) * (dt * 5.0).min(1.0);
                     let (dx, dy) = (pos[0] - lp[0], pos[1] - lp[1]);
-                    if (dx * dx + dy * dy).sqrt() / dt > 1.5 {
+                    if !st.att && (dx * dx + dy * dy).sqrt() / dt > 1.5 {
                         let target = dx.atan2(dy).to_degrees().rem_euclid(360.0);
                         let diff = (target - st.heading + 540.0).rem_euclid(360.0) - 180.0;
                         st.heading = (st.heading + diff * (dt * 4.0).min(1.0)).rem_euclid(360.0);
@@ -488,6 +528,17 @@ fn update(ctx: PluginContext) {
         }
     }
     st.alt = pos[2];
+    st.att = false;
+    if st.kind != 0
+        && let Some(v) = in_veh
+        && let Some((h, p, rl)) = read_attitude(&ctx, v)
+    {
+        st.att = true;
+        st.pitch = p;
+        st.roll = rl;
+        let diff = (h - st.heading + 540.0).rem_euclid(360.0) - 180.0;
+        st.heading = (st.heading + diff * 0.5).rem_euclid(360.0);
+    }
     let (shown, _) = disp_speed(st.speed, eff_kind(st.kind));
     if shown > st.top_seen {
         st.top_seen = shown;
@@ -572,9 +623,9 @@ fn draw(ctx: PluginContext) {
         }
         return;
     }
-    let (speed_ms, rev, gear, gmax, active, kind, vs_ms, heading, alt_m) = {
+    let (speed_ms, rev, gear, gmax, active, kind, vs_ms, heading, alt_m, pitch, roll, att) = {
         let st = ST.lock().unwrap_or_else(|e| e.into_inner());
-        (st.speed, st.rev, st.gear, gauge_max(&st), st.active, eff_kind(st.kind), st.vs, st.heading, st.alt)
+        (st.speed, st.rev, st.gear, gauge_max(&st), st.active, eff_kind(st.kind), st.vs, st.heading, st.alt, st.pitch, st.roll, st.att)
     };
     let (shown, unit_s) = disp_speed(speed_ms, kind);
     let imperial = kind != 0 && AIR_UNIT.load(Relaxed) != 1;
@@ -585,7 +636,7 @@ fn draw(ctx: PluginContext) {
     };
     if let Ok(mut g) = SNAP.lock() {
         *g = if active {
-            Some(Snap { t: Instant::now(), speed: shown, gmax, rev, gear: if kind != 0 { i32::MIN } else { gear }, kind, unit: unit_s, alt, alt_unit, vs, vs_full, vs_unit, heading })
+            Some(Snap { t: Instant::now(), speed: shown, gmax, rev, gear: if kind != 0 { i32::MIN } else { gear }, kind, unit: unit_s, alt, alt_unit, vs, vs_full, vs_unit, heading, pitch, roll, att })
         } else {
             None
         };
@@ -814,6 +865,34 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
             save_ini();
         },
     );
+    menu.on_action("Run diagnostics", "Shows what the plugin could detect (vehicle type, attitude, pause/phone probes, overlay window) and writes it to the Menyoo log.", move || {
+        let (kind, tb, att, active) = {
+            let st = ST.lock().unwrap_or_else(|e| e.into_inner());
+            (st.kind, st.type_byte, st.att, st.active)
+        };
+        let kind_name = ["road vehicle / on foot", "plane", "helicopter", "boat"][kind.min(3) as usize];
+        let probe = PROBE.lock().unwrap_or_else(|e| e.into_inner());
+        let probe_txt = match probe.as_ref() {
+            None => "not initialised yet".to_string(),
+            Some(None) => "UNAVAILABLE (HUD will not hide in pause/phone)".to_string(),
+            Some(Some(p)) => format!("ok (uiapp fn {}, paused flag {})", p.running_fn != 0, p.paused_flag != 0),
+        };
+        drop(probe);
+        let gwh = GAME_WH.load(Relaxed);
+        let lines = [
+            format!("Vehicle: {} (model type byte {}), tracking {}", kind_name, tb, if active { "active" } else { "idle" }),
+            format!("Attitude from vehicle matrix: {}", if att { "ok" } else { "not available (n/a on road vehicles)" }),
+            format!("Pause/phone probes: {}", probe_txt),
+            format!("Gear/RPM: {}", if CACHE_BAD.load(Relaxed) { "simulated (real transmission data unavailable)" } else if REAL.load(Relaxed) { "real (if in a car) " } else { "simulated (disabled)" }),
+            format!("Overlay window: {}{}", if WIN_OK.load(Relaxed) { "running" } else { "not running - using built-in overlay" }, if gwh != 0 { format!(", game window {}x{}", gwh >> 16, gwh & 0xFFFF) } else { String::new() }),
+            format!("Font: {}", if FONT_OK.load(Relaxed) { "system font loaded" } else { "NOT loaded (text will be missing)" }),
+            format!("Skin {} | theme {} | air unit {}", SKIN_ID.load(Relaxed), ACCENT.load(Relaxed), AIR_UNIT.load(Relaxed)),
+        ];
+        for l in &lines {
+            ctx.log_info(&format!("speedo diag: {l}"));
+        }
+        ctx.notify("Speedometer diagnostics", &lines[0], &lines[1..].join("\n"));
+    });
     menu.on_toggle(
         "Hide in pause menu / phone",
         "Hides the speedometer while the pause menu, map or phone (incl. phone camera) is open.",
@@ -1002,7 +1081,7 @@ pub unsafe extern "C" fn menyoo_plugin_init(
             api,
             out_info,
             c"Speedometer",
-            c"2.4.0",
+            c"2.5.0",
             c"you",
             c"NFS Most Wanted / Forza Horizon style speedometer with four styles",
             on_init,

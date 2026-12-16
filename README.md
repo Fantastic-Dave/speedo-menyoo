@@ -81,18 +81,20 @@ Menyoo menu -> **Plugins -> Speedometer**:
 | Background opacity % | 0-100 |
 | Show gear / Show unit label | On/off |
 | Gauge max | 0 = automatic, otherwise 160-400 |
+| Run diagnostics | Shows (and logs) what the plugin detected: vehicle type, attitude data, pause/phone probes, overlay window and font. Attach this to bug reports |
 | Reset layout | Position, offsets, size, opacity, theme and skin back to defaults |
 | Real gear / RPM (experimental) | Read the vehicle's transmission data. Off = simulated gear and RPM |
 
 ## Aircraft and boat UIs
 The plugin recognises the vehicle type (plane, helicopter/blimp, boat/jet-ski/submarine) and switches layout automatically.
-- **Plane:** airspeed dial with redline, heading tape, altitude, vertical speed with bar, numeric heading.
-- **Helicopter:** rotating compass rose (heading up) with speed and altitude in the centre, speed bar on the left, vertical-speed bar on the right.
+- **Plane:** airspeed dial with redline, heading tape, altitude, vertical speed with bar, numeric heading and an **artificial horizon** (pitch/roll).
+- **Helicopter:** rotating compass rose (heading up) with speed and altitude in the centre, speed bar on the left, vertical-speed bar on the right, and an artificial horizon.
 - **Boat:** half-circle speed gauge with needle, heading pill and wave lines.
 
 Colour theme, opacity, size, position and offsets apply to all of them. Style 0-3 and the dial skins only affect road vehicles.
-Speed is ground speed derived from movement (not true airspeed); altitude is the world height (sea level = 0); heading is the
-direction of travel and holds the last value while you are stationary. The built-in blocky fallback overlay shows the plain
+Speed is ground speed derived from movement (not true airspeed); altitude is the world height (sea level = 0). Heading, pitch and roll
+are read from the vehicle's world matrix, so a hovering helicopter shows where its nose points; if the matrix can't be read the plugin
+falls back to the direction of travel (no artificial horizon). The built-in blocky fallback overlay shows the plain
 speed (in your air/sea unit) for these vehicles.
 
 ## Skins

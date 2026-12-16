@@ -207,7 +207,9 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
         ok.store(true, Relaxed);
         ready.store(true, Relaxed);
 
-        let mut gfx = Gfx::new(load_font());
+        let font = load_font();
+        crate::FONT_OK.store(font.is_some(), Relaxed);
+        let mut gfx = Gfx::new(font);
         let mut skin_loaded: u32 = u32::MAX;
         let mut dib: Option<Dib> = None;
         let mut game: HWND = null_mut();
@@ -265,6 +267,7 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
             let mut rc = std::mem::zeroed::<RECT>();
             GetClientRect(game, &mut rc);
             let (cw, ch) = ((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1));
+            crate::GAME_WH.store(((cw as u32) << 16) | (ch as u32 & 0xFFFF), Relaxed);
             let mut origin = POINT { x: 0, y: 0 };
             ClientToScreen(game, &mut origin);
 
@@ -311,6 +314,9 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
                 vs_full: snap.vs_full,
                 vs_unit: snap.vs_unit,
                 heading: snap.heading,
+                pitch: snap.pitch,
+                roll: snap.roll,
+                att: snap.att,
             };
             gfx.render(pmv, &params, s);
             // RGBA premultiplied -> BGRA premultiplied

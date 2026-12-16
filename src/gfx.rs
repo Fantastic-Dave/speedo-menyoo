@@ -30,6 +30,9 @@ pub struct Params {
     pub vs_full: f32, // full-scale vertical speed (display units)
     pub vs_unit: &'static str,
     pub heading: f32, // degrees, 0 = north
+    pub pitch: f32,   // degrees, + = nose up
+    pub roll: f32,    // degrees, + = right bank
+    pub att: bool,    // pitch/roll valid
 }
 
 pub struct Gfx {
@@ -119,6 +122,43 @@ fn bg_panel(cv: &mut Cv, x: f32, y: f32, w: f32, h: f32, r: f32, bg: f32) {
     cv.fill(&rrect(x + 2.0, y + 4.0, w, h, r), &solid((0, 0, 0), 0.22));
     cv.fill(&panel, &lin(0.0, y, 0.0, y + h, vec![(0.0, color((24, 28, 38), 0.55 + 0.45 * bg)), (1.0, color((6, 8, 12), 0.70 + 0.30 * bg))]));
     cv.stroke(&panel, &solid(WHITE, 0.12), 1.2, false);
+}
+/// Artificial horizon ball (sky/ground split rotated by roll, shifted by pitch).
+fn attitude(cv: &mut Cv, cx: f32, cy: f32, r: f32, pitch: f32, roll: f32, accent: Rgb) {
+    cv.circle(cx, cy, r + 3.0, &solid((0, 0, 0), 0.45));
+    cv.circle(cx, cy, r, &solid((58, 138, 224), 1.0));
+    if let Some(mut mask) = Mask::new(cv.pm.width(), cv.pm.height()) {
+        if let Some(cp) = PathBuilder::from_circle(cx, cy, r) {
+            mask.fill_path(&cp, FillRule::Winding, true, cv.tf);
+            let off = (pitch / 30.0).clamp(-1.4, 1.4) * r;
+            let th = -roll.to_radians();
+            let rot = |x: f32, y: f32| (cx + x * th.cos() - y * th.sin(), cy + x * th.sin() + y * th.cos());
+            let big = r * 3.0;
+            let mut pb = PathBuilder::new();
+            let (a, b, c, d) = (rot(-big, off), rot(big, off), rot(big, big), rot(-big, big));
+            pb.move_to(a.0, a.1);
+            pb.line_to(b.0, b.1);
+            pb.line_to(c.0, c.1);
+            pb.line_to(d.0, d.1);
+            pb.close();
+            if let Some(gp) = pb.finish() {
+                cv.pm.fill_path(&gp, &solid((140, 92, 46), 1.0), FillRule::Winding, cv.tf, Some(&mask));
+            }
+            let (l0, l1) = (rot(-big, off), rot(big, off));
+            let mut lb = PathBuilder::new();
+            lb.move_to(l0.0, l0.1);
+            lb.line_to(l1.0, l1.1);
+            if let Some(lp) = lb.finish() {
+                cv.pm.stroke_path(&lp, &solid(WHITE, 0.95), &stroke(1.6, false), cv.tf, Some(&mask));
+            }
+        }
+    }
+    let ring = arc(cx, cy, r, 0.0, 2.0 * PI);
+    cv.stroke(&ring, &solid(accent, 1.0), 2.0, false);
+    // fixed aircraft symbol
+    cv.line(cx - r * 0.7, cy, cx - r * 0.22, cy, &solid((255, 190, 40), 1.0), 2.4);
+    cv.line(cx + r * 0.22, cy, cx + r * 0.7, cy, &solid((255, 190, 40), 1.0), 2.4);
+    cv.circle(cx, cy, 2.4, &solid((255, 190, 40), 1.0));
 }
 fn needle(cv: &mut Cv, cx: f32, cy: f32, len: f32, ang: f32, col: Rgb) {
     let (ca, sa) = (ang.cos(), ang.sin());
@@ -431,7 +471,14 @@ impl Gfx {
         self.tx(pm, s, "V/S", 238.0, 176.0, 12.0, WHITE, 0.6, 0.0, 0, false);
         self.tx(pm, s, p.vs_unit, 346.0, 176.0, 12.0, WHITE, 0.6, 0.0, 2, false);
         self.tx(pm, s, &format!("{}{}", if p.vs >= 0.0 { "+" } else { "-" }, thousands(p.vs.abs())), 346.0, 214.0, 28.0, mix(c0, c1, (p.vs.abs() / p.vs_full).clamp(0.0, 1.0)), 1.0, 0.18, 2, true);
-        self.tx(pm, s, &format!("HDG {:03}\u{b0} {}", hd.round() as i32 % 360, compass_pt(hd)), 238.0, 276.0, 16.0, WHITE, 0.9, 0.0, 0, false);
+        if p.att {
+            let mut cv = Cv { pm, tf };
+            attitude(&mut cv, 322.0, 266.0, 24.0, p.pitch, p.roll, c0);
+            self.tx(pm, s, &format!("{:03}\u{b0}", hd.round() as i32 % 360), 238.0, 272.0, 18.0, WHITE, 0.95, 0.0, 0, false);
+            self.tx(pm, s, compass_pt(hd), 238.0, 288.0, 12.0, WHITE, 0.6, 0.0, 0, false);
+        } else {
+            self.tx(pm, s, &format!("HDG {:03}\u{b0} {}", hd.round() as i32 % 360, compass_pt(hd)), 238.0, 276.0, 16.0, WHITE, 0.9, 0.0, 0, false);
+        }
     }
 
     // ---------------- Aircraft: helicopter ----------------
@@ -486,6 +533,10 @@ impl Gfx {
         self.tx(pm, s, &v, cx, cy + 20.0, 56.0, WHITE, 1.0, 0.18, 1, true);
         self.tx(pm, s, p.unit, cx, cy + 40.0, 13.0, WHITE, 0.75, 0.0, 1, false);
         self.tx(pm, s, &format!("{} {}", thousands(p.alt), p.alt_unit), cx, cy + 66.0, 17.0, WHITE, 0.95, 0.0, 1, false);
+        if p.att {
+            let mut cv = Cv { pm, tf };
+            attitude(&mut cv, 52.0, 262.0, 26.0, p.pitch, p.roll, c0);
+        }
         self.tx(pm, s, &format!("{}{} {}", if p.vs >= 0.0 { "+" } else { "-" }, thousands(p.vs.abs()), p.vs_unit), 354.0, 24.0, 13.0, mix(c0, c1, (p.vs.abs() / p.vs_full).clamp(0.0, 1.0)), 1.0, 0.0, 2, false);
     }
 
