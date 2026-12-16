@@ -70,7 +70,8 @@ Menyoo menu -> **Plugins -> Speedometer**:
 | Show speedometer | Master on/off |
 | Hide in pause menu / phone | On (default) = hidden while the pause menu / map / phone / phone camera is open |
 | Only show in vehicle | On = only while driving (default). Off = also on foot |
-| Style | 0 Most Wanted dial, 1 Horizon digital, 2 Minimal bar, 3 Sport arc |
+| Road vehicle style | 0 Most Wanted dial, 1 Horizon digital, 2 Minimal bar, 3 Sport arc |
+| Plane style / Helicopter style / Boat style | 0-2 layout variant per vehicle type (see below). Remembered |
 | Custom aircraft & boat UI | On (default) = planes, helicopters and boats use their own gauges. Off = the normal style everywhere |
 | Air / sea units | 0 knots (default), 1 km/h, 2 mph - for planes, helicopters and boats. Altitude is shown in feet (knots / mph) or metres (km/h) |
 | Use MPH | Road vehicles only: off = km/h |
@@ -87,15 +88,19 @@ Menyoo menu -> **Plugins -> Speedometer**:
 
 ## Aircraft and boat UIs
 The plugin recognises the vehicle type (plane, helicopter/blimp, boat/jet-ski/submarine) and switches layout automatically.
-- **Plane:** airspeed dial with redline, heading tape, altitude, vertical speed with bar, numeric heading and an **artificial horizon** (pitch/roll).
-- **Helicopter:** rotating compass rose (heading up) with speed and altitude in the centre, speed bar on the left, vertical-speed bar on the right, and an artificial horizon.
-- **Boat:** half-circle speed gauge with needle, heading pill and wave lines.
+Each type has **its own style selector** in the menu (road vehicles keep theirs), remembered between sessions:
 
-Colour theme, opacity, size, position and offsets apply to all of them. Style 0-3 and the dial skins only affect road vehicles.
+| Type | Menu option | 0 | 1 | 2 |
+|---|---|---|---|---|
+| Road vehicle | Road vehicle style | Most Wanted dial | Horizon digital | Minimal bar (3 = Sport arc) |
+| Plane | Plane style | Classic: airspeed dial, heading tape, altitude, V/S, horizon | Glass tapes: speed + altitude tapes around a big horizon, heading strip | HUD: transparent head-up display with pitch ladder |
+| Helicopter | Helicopter style | Compass: rotating compass rose, speed/V-S bars, horizon | Panel: big horizon + digital speed / altitude / V-S, heading tape | Bars: horizontal speed / altitude / V-S bars, horizon, heading tape |
+| Boat | Boat style | Half dial with heading pill and waves | Digital: huge speed, segmented bar, heading tape, waves | Round dial with heading pill |
+
+Colour theme, opacity, size, position and offsets apply to all of them; the dial skins only affect the road Most Wanted dial.
 Speed is ground speed derived from movement (not true airspeed); altitude is the world height (sea level = 0). Heading, pitch and roll
 are read from the vehicle's world matrix, so a hovering helicopter shows where its nose points; if the matrix can't be read the plugin
-falls back to the direction of travel (no artificial horizon). The built-in blocky fallback overlay shows the plain
-speed (in your air/sea unit) for these vehicles.
+falls back to the direction of travel (no artificial horizon). The built-in blocky fallback overlay shows only the plain speed for these vehicles.
 
 ## Skins
 The Most Wanted dial has nine skins, selectable in the menu (**Dial skin 0-8**) and remembered in `speedo.ini`:

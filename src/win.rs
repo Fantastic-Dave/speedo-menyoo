@@ -317,6 +317,7 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
                 pitch: snap.pitch,
                 roll: snap.roll,
                 att: snap.att,
+                variant: snap.variant,
             };
             gfx.render(pmv, &params, s);
             // RGBA premultiplied -> BGRA premultiplied

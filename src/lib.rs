@@ -36,6 +36,9 @@ pub(crate) static SHOW_GEAR: AtomicBool = AtomicBool::new(true);
 pub(crate) static SHOW_UNIT: AtomicBool = AtomicBool::new(true);
 pub(crate) static GAME_WH: AtomicU32 = AtomicU32::new(0); // (w << 16) | h of the game window, set by the overlay thread
 pub(crate) static FONT_OK: AtomicBool = AtomicBool::new(false);
+pub(crate) static PLANE_VAR: AtomicU32 = AtomicU32::new(0);
+pub(crate) static HELI_VAR: AtomicU32 = AtomicU32::new(0);
+pub(crate) static BOAT_VAR: AtomicU32 = AtomicU32::new(0);
 pub(crate) static AIR_UNIT: AtomicU32 = AtomicU32::new(0); // 0 knots, 1 km/h, 2 mph (aircraft + boats)
 pub(crate) static AIRSEA_UI: AtomicBool = AtomicBool::new(true);
 pub(crate) static SKIN_ID: AtomicU32 = AtomicU32::new(0);
@@ -62,6 +65,7 @@ pub(crate) struct Snap {
     pub pitch: f32,
     pub roll: f32,
     pub att: bool,
+    pub variant: u8,
 }
 pub(crate) static SNAP: Mutex<Option<Snap>> = Mutex::new(None);
 #[cfg(windows)]
@@ -110,7 +114,10 @@ const INI_PATHS: [&str; 2] = ["menyooStuff/plugins/speedo.ini", "speedo.ini"];
 
 fn save_ini() {
     let s = format!(
-        "air_unit={}\nairsea_ui={}\nskin_id={}\nhide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        "plane_var={}\nheli_var={}\nboat_var={}\nair_unit={}\nairsea_ui={}\nskin_id={}\nhide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        PLANE_VAR.load(Relaxed),
+        HELI_VAR.load(Relaxed),
+        BOAT_VAR.load(Relaxed),
         AIR_UNIT.load(Relaxed),
         AIRSEA_UI.load(Relaxed) as u8,
         SKIN_ID.load(Relaxed),
@@ -147,6 +154,9 @@ fn load_ini() {
             let Ok(i) = v.trim().parse::<i32>() else { continue };
             let n = i.max(0) as u32;
             match k.trim() {
+                "plane_var" => PLANE_VAR.store(n.min(2), Relaxed),
+                "heli_var" => HELI_VAR.store(n.min(2), Relaxed),
+                "boat_var" => BOAT_VAR.store(n.min(2), Relaxed),
                 "air_unit" => AIR_UNIT.store(n.min(2), Relaxed),
                 "airsea_ui" => AIRSEA_UI.store(n != 0, Relaxed),
                 "skin_id" => SKIN_ID.store(n.min(8), Relaxed),
@@ -636,7 +646,7 @@ fn draw(ctx: PluginContext) {
     };
     if let Ok(mut g) = SNAP.lock() {
         *g = if active {
-            Some(Snap { t: Instant::now(), speed: shown, gmax, rev, gear: if kind != 0 { i32::MIN } else { gear }, kind, unit: unit_s, alt, alt_unit, vs, vs_full, vs_unit, heading, pitch, roll, att })
+            Some(Snap { t: Instant::now(), speed: shown, gmax, rev, gear: if kind != 0 { i32::MIN } else { gear }, kind, unit: unit_s, alt, alt_unit, vs, vs_full, vs_unit, heading, pitch, roll, att, variant: match kind { 1 => PLANE_VAR.load(Relaxed) as u8, 2 => HELI_VAR.load(Relaxed) as u8, 3 => BOAT_VAR.load(Relaxed) as u8, _ => 0 } })
         } else {
             None
         };
@@ -886,7 +896,7 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
             format!("Gear/RPM: {}", if CACHE_BAD.load(Relaxed) { "simulated (real transmission data unavailable)" } else if REAL.load(Relaxed) { "real (if in a car) " } else { "simulated (disabled)" }),
             format!("Overlay window: {}{}", if WIN_OK.load(Relaxed) { "running" } else { "not running - using built-in overlay" }, if gwh != 0 { format!(", game window {}x{}", gwh >> 16, gwh & 0xFFFF) } else { String::new() }),
             format!("Font: {}", if FONT_OK.load(Relaxed) { "system font loaded" } else { "NOT loaded (text will be missing)" }),
-            format!("Skin {} | theme {} | air unit {}", SKIN_ID.load(Relaxed), ACCENT.load(Relaxed), AIR_UNIT.load(Relaxed)),
+            format!("Skin {} | theme {} | air unit {} | styles road {} plane {} heli {} boat {}", SKIN_ID.load(Relaxed), ACCENT.load(Relaxed), AIR_UNIT.load(Relaxed), STYLE.load(Relaxed), PLANE_VAR.load(Relaxed), HELI_VAR.load(Relaxed), BOAT_VAR.load(Relaxed)),
         ];
         for l in &lines {
             ctx.log_info(&format!("speedo diag: {l}"));
@@ -916,7 +926,7 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
         },
     );
     menu.on_slider(
-        "Style (0 Most Wanted, 1 Horizon, 2 Minimal, 3 Sport)",
+        "Road vehicle style (0 Most Wanted, 1 Horizon, 2 Minimal, 3 Sport)",
         "0 = Most Wanted dial, 1 = Horizon digital, 2 = Minimal bar, 3 = Sport arc",
         STYLE.load(Relaxed) as f32,
         0.0,
@@ -935,6 +945,42 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
         AIRSEA_UI.load(Relaxed),
         |on| {
             AIRSEA_UI.store(on, Relaxed);
+            save_ini();
+        },
+    );
+    menu.on_slider(
+        "Plane style (0 Classic, 1 Glass tapes, 2 HUD)",
+        "0 = airspeed dial + heading tape, 1 = glass-cockpit speed/altitude tapes with a horizon, 2 = transparent head-up display with pitch ladder",
+        PLANE_VAR.load(Relaxed) as f32,
+        0.0,
+        2.0,
+        1.0,
+        |v| {
+            PLANE_VAR.store((v.round() as u32).min(2), Relaxed);
+            save_ini();
+        },
+    );
+    menu.on_slider(
+        "Helicopter style (0 Compass, 1 Panel, 2 Bars)",
+        "0 = rotating compass rose, 1 = digital panel with big horizon, 2 = horizontal bars for speed / altitude / vertical speed",
+        HELI_VAR.load(Relaxed) as f32,
+        0.0,
+        2.0,
+        1.0,
+        |v| {
+            HELI_VAR.store((v.round() as u32).min(2), Relaxed);
+            save_ini();
+        },
+    );
+    menu.on_slider(
+        "Boat style (0 Half dial, 1 Digital, 2 Round dial)",
+        "0 = half-circle gauge, 1 = big digital readout with waves and heading tape, 2 = full round dial",
+        BOAT_VAR.load(Relaxed) as f32,
+        0.0,
+        2.0,
+        1.0,
+        |v| {
+            BOAT_VAR.store((v.round() as u32).min(2), Relaxed);
             save_ini();
         },
     );
@@ -1081,7 +1127,7 @@ pub unsafe extern "C" fn menyoo_plugin_init(
             api,
             out_info,
             c"Speedometer",
-            c"2.5.0",
+            c"2.6.0",
             c"you",
             c"NFS Most Wanted / Forza Horizon style speedometer with four styles",
             on_init,

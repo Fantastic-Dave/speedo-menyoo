@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.6.0
+- Three layout variants each for planes (Classic / Glass tapes / HUD), helicopters (Compass / Panel / Bars) and boats (Half dial / Digital / Round dial), with a separate selector per vehicle type.
+
 ## 2.5.0
 - Heading, pitch and roll read from the vehicle matrix; artificial horizon on plane and helicopter UIs; hovering helicopters show their real heading.
 - New menu action **Run diagnostics**.

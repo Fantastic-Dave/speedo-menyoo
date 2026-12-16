@@ -10,7 +10,7 @@ fn main() {
     for i in 0..8u32 {
         let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
         let (sp, rev, gear) = if i < 4 { (128.0, 0.58, 3) } else { (212.0, 0.9, 6) };
-        g.render(&mut pm, &Params { style: i % 4, speed: sp, gmax: 280.0, rev, gear, unit: "KM/H", accent: acc[(i as usize) % 4], bg: 0.6, skin: false, kind: 0, alt: 0.0, alt_unit: "FT", vs: 0.0, vs_full: 2000.0, vs_unit: "FT/MIN", heading: 0.0, pitch: 0.0, roll: 0.0, att: false }, s);
+        g.render(&mut pm, &Params { style: i % 4, speed: sp, gmax: 280.0, rev, gear, unit: "KM/H", accent: acc[(i as usize) % 4], bg: 0.6, skin: false, kind: 0, alt: 0.0, alt_unit: "FT", vs: 0.0, vs_full: 2000.0, vs_unit: "FT/MIN", heading: 0.0, pitch: 0.0, roll: 0.0, att: false, variant: 0 }, s);
         sheet.draw_pixmap(((i % 4) * w) as i32, ((i / 4) * h) as i32, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
     }
     sheet.save_png("/tmp/gfx.png").unwrap();

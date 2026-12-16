@@ -33,6 +33,7 @@ pub struct Params {
     pub pitch: f32,   // degrees, + = nose up
     pub roll: f32,    // degrees, + = right bank
     pub att: bool,    // pitch/roll valid
+    pub variant: u8,  // layout variant for the aircraft/boat kind (0..=2)
 }
 
 pub struct Gfx {
@@ -294,9 +295,9 @@ impl Gfx {
         pm.fill(Color::TRANSPARENT);
         let tf = Transform::from_scale(s, s).post_translate(PAD * s, PAD * s);
         match (p.kind, p.style.min(3)) {
-            (1, _) => self.plane(pm, tf, p, s),
-            (2, _) => self.heli(pm, tf, p, s),
-            (3, _) => self.boat(pm, tf, p, s),
+            (1, _) => match p.variant { 1 => self.plane_tapes(pm, tf, p, s), 2 => self.plane_hud(pm, tf, p, s), _ => self.plane(pm, tf, p, s) },
+            (2, _) => match p.variant { 1 => self.heli_panel(pm, tf, p, s), 2 => self.heli_bars(pm, tf, p, s), _ => self.heli(pm, tf, p, s) },
+            (3, _) => match p.variant { 1 => self.boat_digital(pm, tf, p, s), 2 => self.boat_round(pm, tf, p, s), _ => self.boat(pm, tf, p, s) },
             (_, 0) => self.dial(pm, tf, p, s),
             (_, 1) => self.horizon(pm, tf, p, s),
             (_, 2) => self.minimal(pm, tf, p, s),
@@ -387,6 +388,370 @@ impl Gfx {
         cv.line(cx, cy + r * 0.12, cx, cy - r * 0.90, &solid(ncol, 0.18), 14.0);
         cv.fill(&path, &solid(ncol, 1.0));
         pm
+    }
+
+    // ---- shared pieces for the variants ----
+    /// Horizontal heading tape drawn inside `x0..x1`, top at `y`, height `h`.
+    #[allow(clippy::too_many_arguments)]
+    fn htape(&mut self, pm: &mut Pixmap, tf: Transform, s: f32, hd: f32, x0: f32, x1: f32, y: f32, h: f32, c0: Rgb) {
+        let tc = (x0 + x1) * 0.5;
+        let k = (x1 - x0 - 16.0) / 90.0;
+        {
+            let mut cv = Cv { pm, tf };
+            let mut d = ((hd - 45.0) / 5.0).floor() * 5.0;
+            while d <= hd + 45.0 {
+                let x = tc + (d - hd) * k;
+                if x >= x0 + 8.0 && x <= x1 - 8.0 {
+                    let dn = d.rem_euclid(360.0).round() as i32;
+                    let len = if dn % 10 == 0 { h * 0.28 } else { h * 0.16 };
+                    cv.line(x, y + 4.0, x, y + 4.0 + len, &solid(WHITE, if dn % 10 == 0 { 0.85 } else { 0.5 }), 1.5);
+                }
+                d += 5.0;
+            }
+            let mut tri = PathBuilder::new();
+            tri.move_to(tc - 5.0, y - 1.0);
+            tri.line_to(tc + 5.0, y - 1.0);
+            tri.line_to(tc, y + 7.0);
+            tri.close();
+            let tri = tri.finish();
+            cv.fill(&tri, &solid(c0, 1.0));
+        }
+        let mut d = ((hd - 45.0) / 30.0).floor() * 30.0;
+        while d <= hd + 45.0 {
+            let x = tc + (d - hd) * k;
+            if x >= x0 + 12.0 && x <= x1 - 12.0 {
+                let dn = d.rem_euclid(360.0).round() as i32;
+                let lab = match dn { 0 => "N".to_string(), 90 => "E".to_string(), 180 => "S".to_string(), 270 => "W".to_string(), _ => format!("{:02}", dn / 10) };
+                self.tx(pm, s, &lab, x, y + h - 5.0, 12.0, WHITE, 0.9, 0.0, 1, false);
+            }
+            d += 30.0;
+        }
+    }
+
+    /// Vertical value tape (airspeed / altitude). `left_edge` = ticks on the left edge of the strip.
+    #[allow(clippy::too_many_arguments)]
+    fn vtape(&mut self, pm: &mut Pixmap, tf: Transform, s: f32, val: f32, step: f32, x: f32, y: f32, w: f32, h: f32, left_edge: bool, c0: Rgb, bg: f32) {
+        let ppu = h / (step * 8.0);
+        let yc = y + h * 0.5;
+        {
+            let mut cv = Cv { pm, tf };
+            cv.fill(&rrect(x, y, w, h, 8.0), &solid((6, 8, 12), 0.45 + 0.4 * bg));
+            cv.stroke(&rrect(x, y, w, h, 8.0), &solid(WHITE, 0.12), 1.0, false);
+            let i0 = ((val - 4.5 * step) / step).floor() as i32;
+            let i1 = ((val + 4.5 * step) / step).ceil() as i32;
+            for i in i0..=i1 {
+                let v = i as f32 * step;
+                let yy = yc - (v - val) * ppu;
+                if yy < y + 5.0 || yy > y + h - 5.0 || v < 0.0 {
+                    continue;
+                }
+                let long = i % 2 == 0;
+                let l = if long { 12.0 } else { 7.0 };
+                let (xa, xb) = if left_edge { (x + 2.0, x + 2.0 + l) } else { (x + w - 2.0 - l, x + w - 2.0) };
+                cv.line(xa, yy, xb, yy, &solid(WHITE, if long { 0.85 } else { 0.5 }), 1.5);
+            }
+        }
+        let i0 = ((val - 4.5 * step) / step).floor() as i32;
+        let i1 = ((val + 4.5 * step) / step).ceil() as i32;
+        for i in i0..=i1 {
+            let v = i as f32 * step;
+            let yy = yc - (v - val) * ppu;
+            if i % 2 == 0 && v >= 0.0 && yy > y + 14.0 && yy < y + h - 14.0 && (yy - yc).abs() > 16.0 {
+                let tx = if left_edge { x + 20.0 } else { x + w - 20.0 };
+                self.tx(pm, s, &thousands(v), tx, yy + 4.5, 12.0, WHITE, 0.85, 0.0, if left_edge { 0 } else { 2 }, false);
+            }
+        }
+        {
+            let mut cv = Cv { pm, tf };
+            let bx = if left_edge { x - 2.0 } else { x + 2.0 };
+            let bw = w - 2.0;
+            cv.fill(&rrect(bx, yc - 14.0, bw, 28.0, 6.0), &solid((0, 0, 0), 0.85));
+            cv.stroke(&rrect(bx, yc - 14.0, bw, 28.0, 6.0), &solid(c0, 1.0), 1.6, false);
+        }
+        self.tx(pm, s, &thousands(val), x + w * 0.5 + if left_edge { -1.0 } else { 1.0 }, yc + 6.0, 17.0, WHITE, 1.0, 0.0, 1, true);
+    }
+
+    // ---------------- Plane variant 1: glass tapes ----------------
+    fn plane_tapes(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+        let (c0, c1) = p.accent;
+        let hd = p.heading.rem_euclid(360.0);
+        {
+            let mut cv = Cv { pm, tf };
+            bg_panel(&mut cv, 0.0, 0.0, BASE_W, BASE_H, 16.0, p.bg);
+            // horizon window
+            let (hx, hy, hw, hh) = (76.0, 28.0, 208.0, 190.0);
+            let win = rrect(hx, hy, hw, hh, 10.0);
+            cv.fill(&win, &solid((58, 138, 224), 1.0));
+            if let (Some(mut mask), Some(wp)) = (Mask::new(cv.pm.width(), cv.pm.height()), win.clone()) {
+                mask.fill_path(&wp, FillRule::Winding, true, cv.tf);
+                let (cx, cy) = (hx + hw * 0.5, hy + hh * 0.5);
+                let off = if p.att { p.pitch * 3.0 } else { 0.0 };
+                let th = if p.att { -p.roll.to_radians() } else { 0.0 };
+                let rot = |x: f32, y: f32| (cx + x * th.cos() - y * th.sin(), cy + x * th.sin() + y * th.cos());
+                let big = 400.0;
+                let mut pb = PathBuilder::new();
+                let (a, b, c, d) = (rot(-big, off), rot(big, off), rot(big, big), rot(-big, big));
+                pb.move_to(a.0, a.1);
+                pb.line_to(b.0, b.1);
+                pb.line_to(c.0, c.1);
+                pb.line_to(d.0, d.1);
+                pb.close();
+                if let Some(gp) = pb.finish() {
+                    cv.pm.fill_path(&gp, &solid((140, 92, 46), 1.0), FillRule::Winding, cv.tf, Some(&mask));
+                }
+                for k in -3..=3 {
+                    let yy = off - k as f32 * 10.0 * 3.0;
+                    let half = if k == 0 { 130.0 } else if k % 2 == 0 { 26.0 } else { 16.0 };
+                    let (l0, l1) = (rot(-half, yy), rot(half, yy));
+                    let mut lb = PathBuilder::new();
+                    lb.move_to(l0.0, l0.1);
+                    lb.line_to(l1.0, l1.1);
+                    if let Some(lp) = lb.finish() {
+                        cv.pm.stroke_path(&lp, &solid(WHITE, if k == 0 { 0.95 } else { 0.8 }), &stroke(if k == 0 { 2.0 } else { 1.5 }, false), cv.tf, Some(&mask));
+                    }
+                }
+            }
+            cv.stroke(&win, &solid(WHITE, 0.25), 1.2, false);
+            let (cx, cy) = (hx + hw * 0.5, hy + hh * 0.5);
+            cv.line(cx - 40.0, cy, cx - 12.0, cy, &solid((255, 190, 40), 1.0), 3.0);
+            cv.line(cx + 12.0, cy, cx + 40.0, cy, &solid((255, 190, 40), 1.0), 3.0);
+            cv.circle(cx, cy, 3.0, &solid((255, 190, 40), 1.0));
+            // VS strip
+            cv.fill(&rrect(76.0, 232.0, 208.0, 8.0, 4.0), &solid(WHITE, 0.12));
+            let vf = (p.vs / p.vs_full).clamp(-1.0, 1.0);
+            if vf.abs() > 0.02 {
+                let half = 104.0;
+                let (x0, w0) = if vf > 0.0 { (180.0, half * vf) } else { (180.0 + half * vf, -half * vf) };
+                cv.fill(&rrect(x0, 232.0, w0.max(4.0), 8.0, 4.0), &solid(if vf > 0.0 { c0 } else { c1 }, 1.0));
+            }
+            cv.line(180.0, 229.0, 180.0, 243.0, &solid(WHITE, 0.8), 1.5);
+        }
+        let step_s = (p.gmax / 20.0).max(1.0);
+        let step_a = if p.alt_unit == "FT" { 100.0 } else { 50.0 };
+        self.vtape(pm, tf, s, p.speed.max(0.0), step_s, 8.0, 28.0, 62.0, 190.0, true, c0, p.bg);
+        self.vtape(pm, tf, s, p.alt.max(0.0), step_a, 290.0, 28.0, 62.0, 190.0, false, c0, p.bg);
+        self.tx(pm, s, p.unit, 39.0, 20.0, 12.0, WHITE, 0.7, 0.0, 1, false);
+        self.tx(pm, s, p.alt_unit, 321.0, 20.0, 12.0, WHITE, 0.7, 0.0, 1, false);
+        self.tx(pm, s, &format!("{}{} {}", if p.vs >= 0.0 { "+" } else { "-" }, thousands(p.vs.abs()), p.vs_unit), 180.0, 262.0, 13.0, mix(c0, c1, (p.vs.abs() / p.vs_full).clamp(0.0, 1.0)), 1.0, 0.0, 1, false);
+        self.htape(pm, tf, s, hd, 76.0, 284.0, 268.0, 30.0, c0);
+        self.tx(pm, s, &format!("{:03}\u{b0}", hd.round() as i32 % 360), 39.0, 262.0, 18.0, WHITE, 0.95, 0.0, 1, true);
+        self.tx(pm, s, compass_pt(hd), 321.0, 262.0, 18.0, WHITE, 0.95, 0.0, 1, false);
+    }
+
+    // ---------------- Plane variant 2: HUD ----------------
+    fn plane_hud(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+        let (c0, c1) = p.accent;
+        let hd = p.heading.rem_euclid(360.0);
+        let (cx, cy, ppd) = (180.0, 150.0, 3.0);
+        {
+            let mut cv = Cv { pm, tf };
+            let th = if p.att { -p.roll.to_radians() } else { 0.0 };
+            let pitch = if p.att { p.pitch } else { 0.0 };
+            let rot = |x: f32, y: f32| (cx + x * th.cos() - y * th.sin(), cy + x * th.sin() + y * th.cos());
+            let col = solid(c0, 0.95);
+            let shadow = solid((0, 0, 0), 0.35);
+            for k in -4..=4 {
+                let y = (pitch - k as f32 * 10.0) * ppd;
+                if y.abs() > 110.0 {
+                    continue;
+                }
+                let segs: Vec<(f32, f32)> = if k == 0 { vec![(-80.0, -22.0), (22.0, 80.0)] } else { vec![(-52.0, -16.0), (16.0, 52.0)] };
+                for (a, b) in segs {
+                    let (p0, p1) = (rot(a, y), rot(b, y));
+                    let mut lb = PathBuilder::new();
+                    lb.move_to(p0.0, p0.1);
+                    lb.line_to(p1.0, p1.1);
+                    if let Some(lp) = lb.finish() {
+                        cv.pm.stroke_path(&lp, &shadow, &stroke(4.0, false), cv.tf, None);
+                        cv.pm.stroke_path(&lp, &col, &stroke(2.0, false), cv.tf, None);
+                    }
+                    if k != 0 {
+                        let end = if a < 0.0 { p0 } else { p1 };
+                        let dir = if k > 0 { 1.0 } else { -1.0 };
+                        let e2 = rot(if a < 0.0 { a } else { b }, y + 7.0 * dir);
+                        let mut tb = PathBuilder::new();
+                        tb.move_to(end.0, end.1);
+                        tb.line_to(e2.0, e2.1);
+                        if let Some(tp) = tb.finish() {
+                            cv.pm.stroke_path(&tp, &col, &stroke(2.0, false), cv.tf, None);
+                        }
+                    }
+                }
+            }
+            cv.line(cx - 24.0, cy, cx - 8.0, cy, &solid((255, 255, 255), 1.0), 3.0);
+            cv.line(cx + 8.0, cy, cx + 24.0, cy, &solid((255, 255, 255), 1.0), 3.0);
+            cv.circle(cx, cy, 3.0, &solid((255, 255, 255), 1.0));
+            cv.fill(&rrect(cx - 40.0, 10.0, 80.0, 30.0, 8.0), &solid((0, 0, 0), 0.35 + 0.4 * p.bg));
+            cv.stroke(&rrect(cx - 40.0, 10.0, 80.0, 30.0, 8.0), &solid(c0, 0.8), 1.4, false);
+        }
+        self.tx(pm, s, &format!("{:03}\u{b0}", hd.round() as i32 % 360), cx, 33.0, 22.0, WHITE, 1.0, 0.0, 1, true);
+        self.tx(pm, s, p.unit, 14.0, 108.0, 12.0, WHITE, 0.7, 0.0, 0, false);
+        self.tx(pm, s, &format!("{}", p.speed.round().max(0.0) as u32), 14.0, 150.0, 40.0, WHITE, 1.0, 0.18, 0, true);
+        self.tx(pm, s, p.alt_unit, 346.0, 108.0, 12.0, WHITE, 0.7, 0.0, 2, false);
+        self.tx(pm, s, &thousands(p.alt), 346.0, 150.0, 40.0, WHITE, 1.0, 0.18, 2, true);
+        self.tx(pm, s, &format!("{}{} {}", if p.vs >= 0.0 { "+" } else { "-" }, thousands(p.vs.abs()), p.vs_unit), 346.0, 178.0, 15.0, mix(c0, c1, (p.vs.abs() / p.vs_full).clamp(0.0, 1.0)), 1.0, 0.0, 2, false);
+    }
+
+    // ---------------- Helicopter variant 1: digital panel ----------------
+    fn heli_panel(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+        let (c0, c1) = p.accent;
+        let hd = p.heading.rem_euclid(360.0);
+        {
+            let mut cv = Cv { pm, tf };
+            bg_panel(&mut cv, 0.0, 30.0, BASE_W, 262.0, 16.0, p.bg);
+            bg_panel(&mut cv, 0.0, 0.0, BASE_W, 36.0, 10.0, p.bg);
+            attitude(&mut cv, 82.0, 176.0, 62.0, if p.att { p.pitch } else { 0.0 }, if p.att { p.roll } else { 0.0 }, c0);
+            cv.line(170.0, 60.0, 170.0, 276.0, &solid(WHITE, 0.10), 1.2);
+        }
+        self.htape(pm, tf, s, hd, 6.0, 354.0, 2.0, 32.0, c0);
+        self.tx(pm, s, "SPEED", 184.0, 66.0, 12.0, WHITE, 0.6, 0.0, 0, false);
+        self.tx(pm, s, p.unit, 346.0, 66.0, 12.0, WHITE, 0.6, 0.0, 2, false);
+        self.tx(pm, s, &format!("{}", p.speed.round().max(0.0) as u32), 346.0, 118.0, 56.0, WHITE, 1.0, 0.18, 2, true);
+        self.tx(pm, s, "ALT", 184.0, 150.0, 12.0, WHITE, 0.6, 0.0, 0, false);
+        self.tx(pm, s, p.alt_unit, 346.0, 150.0, 12.0, WHITE, 0.6, 0.0, 2, false);
+        self.tx(pm, s, &thousands(p.alt), 346.0, 184.0, 34.0, WHITE, 1.0, 0.18, 2, true);
+        self.tx(pm, s, "V/S", 184.0, 214.0, 12.0, WHITE, 0.6, 0.0, 0, false);
+        self.tx(pm, s, p.vs_unit, 346.0, 214.0, 12.0, WHITE, 0.6, 0.0, 2, false);
+        self.tx(pm, s, &format!("{}{}", if p.vs >= 0.0 { "+" } else { "-" }, thousands(p.vs.abs())), 346.0, 248.0, 30.0, mix(c0, c1, (p.vs.abs() / p.vs_full).clamp(0.0, 1.0)), 1.0, 0.18, 2, true);
+        self.tx(pm, s, &format!("{:03}\u{b0} {}", hd.round() as i32 % 360, compass_pt(hd)), 82.0, 282.0, 16.0, WHITE, 0.9, 0.0, 1, false);
+    }
+
+    // ---------------- Helicopter variant 2: bars ----------------
+    fn heli_bars(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+        let (c0, c1) = p.accent;
+        let hd = p.heading.rem_euclid(360.0);
+        let sf = (p.speed / p.gmax).clamp(0.0, 1.0);
+        let alt_full = if p.alt_unit == "FT" { 5000.0 } else { 1500.0 };
+        let af = (p.alt / alt_full).clamp(0.0, 1.0);
+        let vf = (p.vs / p.vs_full).clamp(-1.0, 1.0);
+        {
+            let mut cv = Cv { pm, tf };
+            bg_panel(&mut cv, 0.0, 0.0, BASE_W, 46.0, 12.0, p.bg);
+            bg_panel(&mut cv, 0.0, 54.0, 262.0, 244.0, 16.0, p.bg);
+            let grad = |x0: f32, x1: f32| lin(x0, 0.0, x1, 0.0, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]);
+            // speed bar
+            cv.fill(&rrect(16.0, 128.0, 230.0, 10.0, 5.0), &solid(WHITE, 0.12));
+            if sf > 0.01 {
+                cv.fill(&rrect(16.0, 128.0, (230.0 * sf).max(10.0), 10.0, 5.0), &grad(16.0, 246.0));
+            }
+            // altitude bar
+            cv.fill(&rrect(16.0, 204.0, 230.0, 10.0, 5.0), &solid(WHITE, 0.12));
+            if af > 0.01 {
+                cv.fill(&rrect(16.0, 204.0, (230.0 * af).max(10.0), 10.0, 5.0), &grad(16.0, 246.0));
+            }
+            // vertical speed bar (centre zero)
+            cv.fill(&rrect(16.0, 270.0, 230.0, 10.0, 5.0), &solid(WHITE, 0.12));
+            if vf.abs() > 0.02 {
+                let (x0, w0) = if vf > 0.0 { (131.0, 115.0 * vf) } else { (131.0 + 115.0 * vf, -115.0 * vf) };
+                cv.fill(&rrect(x0, 270.0, w0.max(5.0), 10.0, 5.0), &solid(if vf > 0.0 { c0 } else { c1 }, 1.0));
+            }
+            cv.line(131.0, 266.0, 131.0, 284.0, &solid(WHITE, 0.85), 1.6);
+            attitude(&mut cv, 312.0, 130.0, 42.0, if p.att { p.pitch } else { 0.0 }, if p.att { p.roll } else { 0.0 }, c0);
+            cv.fill(&rrect(268.0, 200.0, 88.0, 40.0, 10.0), &solid((0, 0, 0), 0.35 + 0.4 * p.bg));
+        }
+        self.htape(pm, tf, s, hd, 6.0, 354.0, 2.0, 40.0, c0);
+        self.tx(pm, s, "SPEED", 16.0, 84.0, 12.0, WHITE, 0.6, 0.0, 0, false);
+        self.tx(pm, s, p.unit, 246.0, 84.0, 12.0, WHITE, 0.6, 0.0, 2, false);
+        self.tx(pm, s, &format!("{}", p.speed.round().max(0.0) as u32), 246.0, 122.0, 40.0, WHITE, 1.0, 0.18, 2, true);
+        self.tx(pm, s, "ALTITUDE", 16.0, 160.0, 12.0, WHITE, 0.6, 0.0, 0, false);
+        self.tx(pm, s, p.alt_unit, 246.0, 160.0, 12.0, WHITE, 0.6, 0.0, 2, false);
+        self.tx(pm, s, &thousands(p.alt), 246.0, 198.0, 40.0, WHITE, 1.0, 0.18, 2, true);
+        self.tx(pm, s, "VERTICAL SPEED", 16.0, 236.0, 12.0, WHITE, 0.6, 0.0, 0, false);
+        self.tx(pm, s, p.vs_unit, 246.0, 236.0, 12.0, WHITE, 0.6, 0.0, 2, false);
+        self.tx(pm, s, &format!("{}{}", if p.vs >= 0.0 { "+" } else { "-" }, thousands(p.vs.abs())), 246.0, 264.0, 24.0, mix(c0, c1, (p.vs.abs() / p.vs_full).clamp(0.0, 1.0)), 1.0, 0.18, 2, true);
+        self.tx(pm, s, &format!("{:03}\u{b0} {}", hd.round() as i32 % 360, compass_pt(hd)), 312.0, 226.0, 15.0, WHITE, 1.0, 0.0, 1, false);
+    }
+
+    // ---------------- Boat variant 1: digital ----------------
+    fn boat_digital(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+        let (c0, c1) = p.accent;
+        let hd = p.heading.rem_euclid(360.0);
+        let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
+        {
+            let mut cv = Cv { pm, tf };
+            bg_panel(&mut cv, 0.0, 44.0, BASE_W, 252.0, 18.0, p.bg);
+            // waves
+            for (k, al) in [0.22f32, 0.14].into_iter().enumerate() {
+                let mut wb = PathBuilder::new();
+                let base = 256.0 + k as f32 * 8.0;
+                wb.move_to(14.0, 290.0);
+                for i in 0..=40 {
+                    let x = 14.0 + 332.0 * i as f32 / 40.0;
+                    wb.line_to(x, base + (i as f32 * 0.6 + k as f32 * 1.9).sin() * 4.0);
+                }
+                wb.line_to(346.0, 290.0);
+                wb.close();
+                if let Some(wp) = wb.finish() {
+                    cv.fill(&Some(wp), &solid(c0, al));
+                }
+            }
+            // segmented speed bar
+            let n = 36;
+            let sw = 332.0 / n as f32;
+            for i in 0..n {
+                let t = i as f32 / n as f32;
+                let col = if t < fr { mix(c0, c1, t) } else { (255, 255, 255) };
+                let a = if t < fr { 1.0 } else { 0.14 };
+                cv.fill(&rrect(14.0 + i as f32 * sw, 226.0, sw - 3.0, 12.0, 3.0), &solid(col, a));
+            }
+        }
+        self.htape(pm, tf, s, hd, 8.0, 352.0, 52.0, 34.0, c0);
+        self.tx(pm, s, &format!("{}", p.speed.round().max(0.0) as u32), 180.0, 190.0, 96.0, WHITE, 1.0, 0.18, 1, true);
+        self.tx(pm, s, p.unit, 180.0, 214.0, 15.0, WHITE, 0.8, 0.0, 1, false);
+        self.tx(pm, s, &format!("{:03}\u{b0} {}", hd.round() as i32 % 360, compass_pt(hd)), 180.0, 110.0, 18.0, c0, 1.0, 0.0, 1, false);
+    }
+
+    // ---------------- Boat variant 2: round dial ----------------
+    fn boat_round(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+        let (c0, c1) = p.accent;
+        let (cx, cy, r) = (180.0, 164.0, 124.0);
+        let (a0, sweep) = (0.75 * PI, 1.5 * PI);
+        let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
+        let hd = p.heading.rem_euclid(360.0);
+        {
+            let mut cv = Cv { pm, tf };
+            cv.fill(&rrect(cx - 56.0, 0.0, 112.0, 22.0, 11.0), &solid((0, 0, 0), 0.35 + 0.4 * p.bg));
+            cv.circle(cx, cy, r + 7.0, &solid((0, 0, 0), 0.25));
+            cv.circle(cx, cy, r + 3.0, &lin(0.0, cy - r, 0.0, cy + r, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]));
+            cv.circle(cx, cy, r, &lin(0.0, cy - r, 0.0, cy + r, vec![(0.0, color((14, 30, 44), 0.6 + 0.4 * p.bg)), (1.0, color((4, 12, 20), 0.75 + 0.25 * p.bg))]));
+            let n = 80;
+            let upto = (fr * n as f32).ceil() as i32;
+            let track = arc(cx, cy, r * 0.88, a0, a0 + sweep);
+            cv.stroke(&track, &solid(WHITE, 0.10), 7.0, false);
+            for i in 0..upto {
+                let t0 = i as f32 / n as f32;
+                let t1 = ((i + 1) as f32 / n as f32).min(fr);
+                let seg = arc(cx, cy, r * 0.88, a0 + sweep * t0, a0 + sweep * t1 + 0.004);
+                cv.stroke(&seg, &solid(mix(c0, c1, t0), 1.0), 7.0, false);
+            }
+            for i in 0..=20 {
+                let a = a0 + sweep * i as f32 / 20.0;
+                let major = i % 2 == 0;
+                let (ri, ro) = if major { (r * 0.68, r * 0.78) } else { (r * 0.73, r * 0.78) };
+                cv.line(cx + a.cos() * ri, cy + a.sin() * ri, cx + a.cos() * ro, cy + a.sin() * ro, &solid(WHITE, if major { 0.9 } else { 0.45 }), if major { 2.4 } else { 1.3 });
+            }
+            needle(&mut cv, cx, cy, r * 0.74, a0 + sweep * fr, c0);
+            for (k, al) in [(0usize, 0.22f32), (1, 0.13)] {
+                let mut wb = PathBuilder::new();
+                for i in 0..=36 {
+                    let x = cx - 64.0 + 128.0 * i as f32 / 36.0;
+                    let y = cy + 86.0 + k as f32 * 7.0 + (i as f32 * 0.6 + k as f32 * 1.7).sin() * 3.0;
+                    if i == 0 { wb.move_to(x, y) } else { wb.line_to(x, y) }
+                }
+                let wp = wb.finish();
+                cv.stroke(&wp, &solid(c0, al), 2.0, true);
+            }
+        }
+        for i in (0..=10).step_by(2) {
+            let a = a0 + sweep * i as f32 / 10.0;
+            if i == 0 || i == 10 {
+                continue;
+            }
+            self.tx(pm, s, &format!("{}", (p.gmax * i as f32 / 10.0).round() as i32), cx + a.cos() * r * 0.56, cy + a.sin() * r * 0.56 + 5.0, 12.0, WHITE, 0.8, 0.0, 1, false);
+        }
+        self.tx(pm, s, &format!("{:03}\u{b0} {}", hd.round() as i32 % 360, compass_pt(hd)), cx, 15.0, 14.0, c0, 1.0, 0.0, 1, false);
+        self.tx(pm, s, &format!("{}", p.speed.round().max(0.0) as u32), cx, cy + 62.0, 52.0, WHITE, 1.0, 0.18, 1, true);
+        self.tx(pm, s, p.unit, cx, cy + 78.0, 12.0, WHITE, 0.75, 0.0, 1, false);
     }
 
     // ---------------- Aircraft: plane ----------------
