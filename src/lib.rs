@@ -34,6 +34,8 @@ static ACCENT: AtomicU32 = AtomicU32::new(6);
 pub(crate) static BG: AtomicU32 = AtomicU32::new(60);
 pub(crate) static SHOW_GEAR: AtomicBool = AtomicBool::new(true);
 pub(crate) static SHOW_UNIT: AtomicBool = AtomicBool::new(true);
+pub(crate) static AIR_UNIT: AtomicU32 = AtomicU32::new(0); // 0 knots, 1 km/h, 2 mph (aircraft + boats)
+pub(crate) static AIRSEA_UI: AtomicBool = AtomicBool::new(true);
 pub(crate) static SKIN_ID: AtomicU32 = AtomicU32::new(0);
 pub(crate) static USE_SKIN: AtomicBool = AtomicBool::new(true);
 pub(crate) static HIDE_UI: AtomicBool = AtomicBool::new(true);
@@ -47,6 +49,14 @@ pub(crate) struct Snap {
     pub gmax: f32,
     pub rev: f32,
     pub gear: i32,
+    pub kind: u8,
+    pub unit: &'static str,
+    pub alt: f32,
+    pub alt_unit: &'static str,
+    pub vs: f32,
+    pub vs_full: f32,
+    pub vs_unit: &'static str,
+    pub heading: f32,
 }
 pub(crate) static SNAP: Mutex<Option<Snap>> = Mutex::new(None);
 #[cfg(windows)]
@@ -62,6 +72,10 @@ struct State {
     veh: u64,
     active: bool,
     top_seen: f32,
+    kind: u8,
+    vs: f32,
+    heading: f32,
+    alt: f32,
 }
 static ST: Mutex<State> = Mutex::new(State {
     last_pos: None,
@@ -72,6 +86,10 @@ static ST: Mutex<State> = Mutex::new(State {
     veh: 0,
     active: false,
     top_seen: 0.0,
+    kind: 0,
+    vs: 0.0,
+    heading: 0.0,
+    alt: 0.0,
 });
 
 // ---------- settings persistence (best effort) ----------
@@ -79,7 +97,9 @@ const INI_PATHS: [&str; 2] = ["menyooStuff/plugins/speedo.ini", "speedo.ini"];
 
 fn save_ini() {
     let s = format!(
-        "skin_id={}\nhide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        "air_unit={}\nairsea_ui={}\nskin_id={}\nhide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        AIR_UNIT.load(Relaxed),
+        AIRSEA_UI.load(Relaxed) as u8,
         SKIN_ID.load(Relaxed),
         HIDE_UI.load(Relaxed) as u8,
         USE_SKIN.load(Relaxed) as u8,
@@ -114,6 +134,8 @@ fn load_ini() {
             let Ok(i) = v.trim().parse::<i32>() else { continue };
             let n = i.max(0) as u32;
             match k.trim() {
+                "air_unit" => AIR_UNIT.store(n.min(2), Relaxed),
+                "airsea_ui" => AIRSEA_UI.store(n != 0, Relaxed),
                 "skin_id" => SKIN_ID.store(n.min(8), Relaxed),
                 "hide_ui" => HIDE_UI.store(n != 0, Relaxed),
                 "skin" => USE_SKIN.store(n != 0, Relaxed),
@@ -353,6 +375,60 @@ fn simulate(frac: f32) -> (f32, i32) {
     (0.97, 6)
 }
 
+/// 0 = ground vehicle, 1 = plane, 2 = helicopter / blimp, 3 = boat / submarine.
+/// Reads `CVehicleModelInfo` vehicle type (0 car, 1 plane, 2 quad, 5 heli, 6 blimp, 7 bike, 8 bicycle,
+/// 9 boat, 10 canoe, 11 rowing boat, 15 submarine) the same way Menyoo does.
+fn vehicle_kind(ctx: &PluginContext, veh: u64) -> u8 {
+    let off = ctx.lookup_rva("model_info_veh_type").filter(|&o| o < 0x1000).unwrap_or(0x1dc);
+    let Some(mi) = ctx.safe_read::<u64>(veh + 0x20) else { return 0 };
+    if mi < 0x10000 {
+        return 0;
+    }
+    match ctx.safe_read::<u8>(mi + off) {
+        Some(1) => 1,
+        Some(5) | Some(6) => 2,
+        Some(9) | Some(10) | Some(11) | Some(15) => 3,
+        _ => 0,
+    }
+}
+
+fn eff_kind(st_kind: u8) -> u8 {
+    if AIRSEA_UI.load(Relaxed) { st_kind } else { 0 }
+}
+
+/// (speed in display unit, unit label) for a speed in m/s.
+fn disp_speed(ms: f32, kind: u8) -> (f32, &'static str) {
+    if kind == 0 {
+        return if MPH.load(Relaxed) { (ms * 2.236_94, "MPH") } else { (ms * 3.6, "KM/H") };
+    }
+    match AIR_UNIT.load(Relaxed) {
+        1 => (ms * 3.6, "KM/H"),
+        2 => (ms * 2.236_94, "MPH"),
+        _ => (ms * 1.943_84, "KT"),
+    }
+}
+
+fn air_max(kind: u8, top: f32) -> f32 {
+    let unit = AIR_UNIT.load(Relaxed);
+    let steps: &[f32] = match (kind, unit) {
+        (1, 0) => &[200.0, 300.0, 400.0, 500.0, 600.0],
+        (1, 1) => &[400.0, 600.0, 800.0, 1000.0, 1200.0],
+        (1, _) => &[250.0, 350.0, 450.0, 600.0, 700.0],
+        (2, 0) => &[100.0, 150.0, 200.0],
+        (2, 1) => &[200.0, 300.0, 400.0],
+        (2, _) => &[120.0, 180.0, 250.0],
+        (_, 0) => &[40.0, 60.0, 80.0, 120.0],
+        (_, 1) => &[80.0, 120.0, 160.0, 240.0],
+        (_, _) => &[50.0, 70.0, 100.0, 140.0],
+    };
+    for &s in steps {
+        if top <= s * 0.95 {
+            return s;
+        }
+    }
+    *steps.last().unwrap()
+}
+
 fn update(ctx: PluginContext) {
     let blocked = HIDE_UI.load(Relaxed) && ui_blocked(&ctx);
     UI_BLOCKED.store(blocked, Relaxed);
@@ -375,6 +451,8 @@ fn update(ctx: PluginContext) {
         st.last_pos = None;
         st.speed = 0.0;
         st.top_seen = 0.0;
+        st.vs = 0.0;
+        st.kind = if in_veh.is_some() { vehicle_kind(&ctx, veh) } else { 0 };
     }
     match (st.last_pos, st.last_t) {
         (Some(lp), Some(lt)) => {
@@ -382,11 +460,22 @@ fn update(ctx: PluginContext) {
             if dt >= 0.04 {
                 let d = ((pos[0] - lp[0]).powi(2) + (pos[1] - lp[1]).powi(2) + (pos[2] - lp[2]).powi(2)).sqrt();
                 let v = d / dt;
-                if v < 220.0 {
+                if v < 400.0 {
                     let a = (dt * 8.0).min(1.0);
                     st.speed += (v - st.speed) * a;
+                    let vz = (pos[2] - lp[2]) / dt;
+                    st.vs += (vz - st.vs) * (dt * 5.0).min(1.0);
+                    let (dx, dy) = (pos[0] - lp[0], pos[1] - lp[1]);
+                    if (dx * dx + dy * dy).sqrt() / dt > 1.5 {
+                        let target = dx.atan2(dy).to_degrees().rem_euclid(360.0);
+                        let diff = (target - st.heading + 540.0).rem_euclid(360.0) - 180.0;
+                        st.heading = (st.heading + diff * (dt * 4.0).min(1.0)).rem_euclid(360.0);
+                    }
                     if st.speed < 0.15 {
                         st.speed = 0.0;
+                    }
+                    if st.vs.abs() < 0.05 {
+                        st.vs = 0.0;
                     }
                 } // else: teleport / streaming spike, ignore sample
                 st.last_pos = Some(pos);
@@ -398,8 +487,8 @@ fn update(ctx: PluginContext) {
             st.last_t = Some(now);
         }
     }
-    let unit = if MPH.load(Relaxed) { 2.236_94 } else { 3.6 };
-    let shown = st.speed * unit;
+    st.alt = pos[2];
+    let (shown, _) = disp_speed(st.speed, eff_kind(st.kind));
     if shown > st.top_seen {
         st.top_seen = shown;
     }
@@ -422,6 +511,10 @@ fn update(ctx: PluginContext) {
 }
 
 fn gauge_max(st: &State) -> f32 {
+    let k = eff_kind(st.kind);
+    if k != 0 {
+        return air_max(k, st.top_seen);
+    }
     let m = GAUGE_MAX.load(Relaxed);
     if m != 0 {
         return m as f32;
@@ -479,20 +572,29 @@ fn draw(ctx: PluginContext) {
         }
         return;
     }
-    let (speed_ms, rev, gear, gmax, active) = {
+    let (speed_ms, rev, gear, gmax, active, kind, vs_ms, heading, alt_m) = {
         let st = ST.lock().unwrap_or_else(|e| e.into_inner());
-        (st.speed, st.rev, st.gear, gauge_max(&st), st.active)
+        (st.speed, st.rev, st.gear, gauge_max(&st), st.active, eff_kind(st.kind), st.vs, st.heading, st.alt)
     };
-    let mph = MPH.load(Relaxed);
-    let shown = speed_ms * if mph { 2.236_94 } else { 3.6 };
+    let (shown, unit_s) = disp_speed(speed_ms, kind);
+    let imperial = kind != 0 && AIR_UNIT.load(Relaxed) != 1;
+    let (alt, alt_unit, vs, vs_unit, vs_full) = if imperial {
+        (alt_m * 3.280_84, "FT", vs_ms * 196.85, "FT/MIN", if kind == 2 { 1500.0 } else { 3000.0 })
+    } else {
+        (alt_m, "M", vs_ms, "M/S", if kind == 2 { 8.0 } else { 15.0 })
+    };
     if let Ok(mut g) = SNAP.lock() {
-        *g = if active { Some(Snap { t: Instant::now(), speed: shown, gmax, rev, gear }) } else { None };
+        *g = if active {
+            Some(Snap { t: Instant::now(), speed: shown, gmax, rev, gear: if kind != 0 { i32::MIN } else { gear }, kind, unit: unit_s, alt, alt_unit, vs, vs_full, vs_unit, heading })
+        } else {
+            None
+        };
     }
     if !active || (USE_WIN.load(Relaxed) && WIN_OK.load(Relaxed)) {
         return;
     }
-    let unit = if !SHOW_UNIT.load(Relaxed) { "" } else if mph { "MPH" } else { "KM/H" };
-    let gear = if SHOW_GEAR.load(Relaxed) { gear } else { i32::MIN };
+    let unit = if SHOW_UNIT.load(Relaxed) { unit_s } else { "" };
+    let gear = if SHOW_GEAR.load(Relaxed) && kind == 0 { gear } else { i32::MIN };
     let mut p = Pen { out: Out::Ctx(&ctx), n: 0 };
     compose(&mut p, STYLE.load(Relaxed), shown, gmax, rev, gear, unit, SIZE.load(Relaxed), POS.load(Relaxed), OFF_X.load(Relaxed), OFF_Y.load(Relaxed));
 }
@@ -748,7 +850,31 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
             save_ini();
         },
     );
-    menu.on_toggle("Use MPH", "Off = km/h", MPH.load(Relaxed), |on| {
+    menu.on_toggle(
+        "Custom aircraft & boat UI",
+        "On = planes, helicopters and boats get their own gauges (compass, altitude, vertical speed). Off = normal style everywhere.",
+        AIRSEA_UI.load(Relaxed),
+        |on| {
+            AIRSEA_UI.store(on, Relaxed);
+            save_ini();
+        },
+    );
+    menu.on_slider(
+        "Air / sea units (0 knots, 1 km/h, 2 mph)",
+        "Speed unit for planes, helicopters and boats. Altitude shows in metres for km/h, feet otherwise.",
+        AIR_UNIT.load(Relaxed) as f32,
+        0.0,
+        2.0,
+        1.0,
+        |v| {
+            AIR_UNIT.store((v.round() as u32).min(2), Relaxed);
+            if let Ok(mut st) = ST.lock() {
+                st.top_seen = 0.0;
+            }
+            save_ini();
+        },
+    );
+    menu.on_toggle("Use MPH", "Road vehicles: off = km/h", MPH.load(Relaxed), |on| {
         MPH.store(on, Relaxed);
         if let Ok(mut st) = ST.lock() {
             st.top_seen = 0.0;
@@ -876,7 +1002,7 @@ pub unsafe extern "C" fn menyoo_plugin_init(
             api,
             out_info,
             c"Speedometer",
-            c"2.3.0",
+            c"2.4.0",
             c"you",
             c"NFS Most Wanted / Forza Horizon style speedometer with four styles",
             on_init,

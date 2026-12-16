@@ -300,16 +300,17 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
                 gmax: snap.gmax,
                 rev: snap.rev,
                 gear: if crate::SHOW_GEAR.load(Relaxed) { snap.gear } else { i32::MIN },
-                unit: if !crate::SHOW_UNIT.load(Relaxed) {
-                    ""
-                } else if crate::MPH.load(Relaxed) {
-                    "MPH"
-                } else {
-                    "KM/H"
-                },
+                unit: if crate::SHOW_UNIT.load(Relaxed) { snap.unit } else { "" },
                 accent: crate::acc(),
                 bg: crate::BG.load(Relaxed) as f32 / 100.0,
                 skin: crate::USE_SKIN.load(Relaxed),
+                kind: snap.kind,
+                alt: snap.alt,
+                alt_unit: snap.alt_unit,
+                vs: snap.vs,
+                vs_full: snap.vs_full,
+                vs_unit: snap.vs_unit,
+                heading: snap.heading,
             };
             gfx.render(pmv, &params, s);
             // RGBA premultiplied -> BGRA premultiplied

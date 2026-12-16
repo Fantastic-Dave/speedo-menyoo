@@ -6,11 +6,13 @@ click-through overlay window on top of the game.
 
 ![Default Most Wanted dial (white face, red needle)](docs/preview-default-dial.png)
 ![All four styles](docs/preview-styles.png)
+![Plane, helicopter and boat UIs](docs/preview-air-sea.png)
 
 > The previews are rendered offline with the same drawing code the plugin uses. Colours and fonts in-game may differ slightly.
 
 ## Features
 - **Four styles:** Most Wanted dial (default, white face + red needle), Horizon digital, Minimal bar, Sport arc.
+- **Dedicated UIs for aircraft and boats**: planes (airspeed dial, heading tape, altitude, vertical speed), helicopters (rotating compass rose, speed + vertical-speed bars, altitude) and boats (half-dial with waves and heading). Speed in knots, km/h or mph.
 - Smooth anti-aliased rendering, italic tabular digits, glowing needle / arc, redline zone.
 - Shows **only while you are in a vehicle** (toggle to also show on foot).
 - **Hides itself in the pause menu, map and phone** (including the phone camera) - toggle, on by default.
@@ -69,7 +71,9 @@ Menyoo menu -> **Plugins -> Speedometer**:
 | Hide in pause menu / phone | On (default) = hidden while the pause menu / map / phone / phone camera is open |
 | Only show in vehicle | On = only while driving (default). Off = also on foot |
 | Style | 0 Most Wanted dial, 1 Horizon digital, 2 Minimal bar, 3 Sport arc |
-| Use MPH | Off = km/h |
+| Custom aircraft & boat UI | On (default) = planes, helicopters and boats use their own gauges. Off = the normal style everywhere |
+| Air / sea units | 0 knots (default), 1 km/h, 2 mph - for planes, helicopters and boats. Altitude is shown in feet (knots / mph) or metres (km/h) |
+| Use MPH | Road vehicles only: off = km/h |
 | Size % | 50-160 |
 | Position | 0 bottom right, 1 bottom centre, 2 bottom left |
 | Offset X / Y (px) | Nudge the HUD (1080p-equivalent pixels; negative Y = up) |
@@ -79,6 +83,17 @@ Menyoo menu -> **Plugins -> Speedometer**:
 | Gauge max | 0 = automatic, otherwise 160-400 |
 | Reset layout | Position, offsets, size, opacity, theme and skin back to defaults |
 | Real gear / RPM (experimental) | Read the vehicle's transmission data. Off = simulated gear and RPM |
+
+## Aircraft and boat UIs
+The plugin recognises the vehicle type (plane, helicopter/blimp, boat/jet-ski/submarine) and switches layout automatically.
+- **Plane:** airspeed dial with redline, heading tape, altitude, vertical speed with bar, numeric heading.
+- **Helicopter:** rotating compass rose (heading up) with speed and altitude in the centre, speed bar on the left, vertical-speed bar on the right.
+- **Boat:** half-circle speed gauge with needle, heading pill and wave lines.
+
+Colour theme, opacity, size, position and offsets apply to all of them. Style 0-3 and the dial skins only affect road vehicles.
+Speed is ground speed derived from movement (not true airspeed); altitude is the world height (sea level = 0); heading is the
+direction of travel and holds the last value while you are stationary. The built-in blocky fallback overlay shows the plain
+speed (in your air/sea unit) for these vehicles.
 
 ## Skins
 The Most Wanted dial has nine skins, selectable in the menu (**Dial skin 0-8**) and remembered in `speedo.ini`:
