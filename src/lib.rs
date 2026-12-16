@@ -34,10 +34,13 @@ pub(crate) static BG: AtomicU32 = AtomicU32::new(60);
 pub(crate) static SHOW_GEAR: AtomicBool = AtomicBool::new(true);
 pub(crate) static SHOW_UNIT: AtomicBool = AtomicBool::new(true);
 pub(crate) static USE_SKIN: AtomicBool = AtomicBool::new(true);
+pub(crate) static HIDE_UI: AtomicBool = AtomicBool::new(true);
+static UI_BLOCKED: AtomicBool = AtomicBool::new(false);
 static USE_WIN: AtomicBool = AtomicBool::new(true);
 static WIN_OK: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy)]
 pub(crate) struct Snap {
+    pub t: Instant,
     pub speed: f32,
     pub gmax: f32,
     pub rev: f32,
@@ -74,7 +77,8 @@ const INI_PATHS: [&str; 2] = ["menyooStuff/plugins/speedo.ini", "speedo.ini"];
 
 fn save_ini() {
     let s = format!(
-        "skin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        "hide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        HIDE_UI.load(Relaxed) as u8,
         USE_SKIN.load(Relaxed) as u8,
         USE_WIN.load(Relaxed) as u8,
         SHOW.load(Relaxed) as u8,
@@ -107,6 +111,7 @@ fn load_ini() {
             let Ok(i) = v.trim().parse::<i32>() else { continue };
             let n = i.max(0) as u32;
             match k.trim() {
+                "hide_ui" => HIDE_UI.store(n != 0, Relaxed),
                 "skin" => USE_SKIN.store(n != 0, Relaxed),
                 "win" => USE_WIN.store(n != 0, Relaxed),
                 "show" => SHOW.store(n != 0, Relaxed),
@@ -251,6 +256,58 @@ fn gear_mask(g: i32) -> u8 {
     }
 }
 
+// ---------- pause menu / phone detection ----------
+// Uses the host's own verified engine probes: `g_is_game_paused` and the UI-app "is running" function
+// with the pause-menu / map / progress and phone / camera app hashes. Anything that can't be resolved
+// is skipped, so on failure the HUD simply stays visible.
+struct UiProbe {
+    base: u64,
+    running_fn: u64,
+    paused_flag: u64,
+    pause_hashes: Vec<u32>,
+}
+static PROBE: Mutex<Option<Option<UiProbe>>> = Mutex::new(None);
+const PHONE_HASHES: [u32; 3] = [0xc44a_10d7, 0x2558_4db6, 0x515f_8e76]; // cellphone, camera, phone
+const PAUSE_HASHES: [u32; 3] = [0x8646_b488, 0x7b28_cd27, 0xd18a_333e]; // pause map + pause sub-menus
+
+fn ui_blocked(ctx: &PluginContext) -> bool {
+    let mut g = PROBE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() {
+        let base = ctx.game_base();
+        let running_fn = ctx.lookup_rva("is_uiapp_running_by_hash").unwrap_or(0);
+        let paused_flag = ctx.lookup_rva("g_is_game_paused").unwrap_or(0);
+        let mut ph: Vec<u32> = PAUSE_HASHES.to_vec();
+        for k in ["ui_event_channel_pause", "uiapp_hash_progress"] {
+            if let Some(v) = ctx.lookup_rva(k) {
+                if v != 0 && v <= u32::MAX as u64 {
+                    ph.push(v as u32);
+                }
+            }
+        }
+        ctx.log_info(&format!(
+            "speedo: pause/phone detection: running_fn={} paused_flag={}",
+            running_fn != 0,
+            paused_flag != 0
+        ));
+        *g = Some(if base > 0x10000 && (running_fn != 0 || paused_flag != 0) {
+            Some(UiProbe { base, running_fn, paused_flag, pause_hashes: ph })
+        } else {
+            None
+        });
+    }
+    let Some(Some(p)) = g.as_ref() else { return false };
+    if p.paused_flag != 0 && ctx.safe_read::<u8>(p.base + p.paused_flag).is_some_and(|v| v != 0) {
+        return true;
+    }
+    if p.running_fn != 0 {
+        let f: extern "system" fn(u32) -> u8 = unsafe { std::mem::transmute((p.base + p.running_fn) as usize) };
+        if p.pause_hashes.iter().chain(PHONE_HASHES.iter()).any(|&h| f(h) != 0) {
+            return true;
+        }
+    }
+    false
+}
+
 // ---------- vehicle data ----------
 fn read_real_gear(ctx: &PluginContext, veh: u64) -> Option<(f32, i32)> {
     let base = ctx.game_base();
@@ -293,6 +350,8 @@ fn simulate(frac: f32) -> (f32, i32) {
 }
 
 fn update(ctx: PluginContext) {
+    let blocked = HIDE_UI.load(Relaxed) && ui_blocked(&ctx);
+    UI_BLOCKED.store(blocked, Relaxed);
     let mut st = ST.lock().unwrap_or_else(|e| e.into_inner());
     let in_veh = ctx.current_vehicle();
     if in_veh.is_none() && ONLY_VEH.load(Relaxed) {
@@ -410,7 +469,7 @@ struct Lay {
 }
 
 fn draw(ctx: PluginContext) {
-    if !SHOW.load(Relaxed) {
+    if !SHOW.load(Relaxed) || (HIDE_UI.load(Relaxed) && UI_BLOCKED.load(Relaxed)) {
         if let Ok(mut g) = SNAP.lock() {
             *g = None;
         }
@@ -423,7 +482,7 @@ fn draw(ctx: PluginContext) {
     let mph = MPH.load(Relaxed);
     let shown = speed_ms * if mph { 2.236_94 } else { 3.6 };
     if let Ok(mut g) = SNAP.lock() {
-        *g = if active { Some(Snap { speed: shown, gmax, rev, gear }) } else { None };
+        *g = if active { Some(Snap { t: Instant::now(), speed: shown, gmax, rev, gear }) } else { None };
     }
     if !active || (USE_WIN.load(Relaxed) && WIN_OK.load(Relaxed)) {
         return;
@@ -635,6 +694,15 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
             save_ini();
         },
     );
+    menu.on_toggle(
+        "Hide in pause menu / phone",
+        "Hides the speedometer while the pause menu, map or phone (incl. phone camera) is open.",
+        HIDE_UI.load(Relaxed),
+        |on| {
+            HIDE_UI.store(on, Relaxed);
+            save_ini();
+        },
+    );
     menu.on_toggle("Show speedometer", "Master on/off for the HUD", SHOW.load(Relaxed), |on| {
         SHOW.store(on, Relaxed);
         save_ini();
@@ -789,7 +857,7 @@ pub unsafe extern "C" fn menyoo_plugin_init(
             api,
             out_info,
             c"Speedometer",
-            c"2.1.0",
+            c"2.2.0",
             c"you",
             c"NFS Most Wanted / Forza Horizon style speedometer with four styles",
             on_init,

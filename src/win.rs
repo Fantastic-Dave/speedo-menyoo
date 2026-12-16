@@ -193,7 +193,11 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
             }
             std::thread::sleep(Duration::from_millis(8));
 
-            let snap = crate::SNAP.lock().ok().and_then(|g| *g);
+            let mut snap = crate::SNAP.lock().ok().and_then(|g| *g);
+            // if the game stops ticking plugins (e.g. paused) the snapshot goes stale -> hide
+            if crate::HIDE_UI.load(Relaxed) && snap.is_some_and(|s| s.t.elapsed() > Duration::from_millis(400)) {
+                snap = None;
+            }
             let want = crate::SHOW.load(Relaxed) && crate::USE_WIN.load(Relaxed) && snap.is_some();
             if !want {
                 if visible {

@@ -13,6 +13,7 @@ click-through overlay window on top of the game.
 - **Four styles:** Most Wanted dial (default, white face + red needle), Horizon digital, Minimal bar, Sport arc.
 - Smooth anti-aliased rendering, italic tabular digits, glowing needle / arc, redline zone.
 - Shows **only while you are in a vehicle** (toggle to also show on foot).
+- **Hides itself in the pause menu, map and phone** (including the phone camera) - toggle, on by default.
 - km/h or mph, auto or fixed gauge maximum.
 - Fully adjustable layout: size 50-160 %, position presets, X/Y offsets, colour theme (7), background opacity,
   show/hide gear and unit label.
@@ -64,6 +65,7 @@ Menyoo menu -> **Plugins -> Speedometer**:
 | Smooth overlay window | On = anti-aliased overlay window. Off = the built-in blocky Menyoo overlay (works in exclusive fullscreen) |
 | Dial skin (PNG face + needle) | On = PNG dial for the Most Wanted style. Off = vector dial |
 | Show speedometer | Master on/off |
+| Hide in pause menu / phone | On (default) = hidden while the pause menu / map / phone / phone camera is open |
 | Only show in vehicle | On = only while driving (default). Off = also on foot |
 | Style | 0 Most Wanted dial, 1 Horizon digital, 2 Minimal bar, 3 Sport arc |
 | Use MPH | Off = km/h |
@@ -100,6 +102,7 @@ Make your own (see `skins/TEMPLATE_*_guide.png`):
 | Native Plugins shows *"unsupported plugin API version N (supported 1..=M)"* | Use the latest release of this plugin (it declares API v2). If you still see it, your Menyoo build is older than the plugin host - update Menyoo |
 | Plugin not listed | Check the DLL is directly in `menyooStuff\plugins\`, use **Reload Plugins**, and check the Load Errors list in Native Plugins |
 | Nothing appears while driving | Make sure the game is in **Borderless Windowed**; check *Show speedometer* and *Smooth overlay window* are on; try turning *Smooth overlay window* off to use the built-in overlay |
+| HUD still shows over the pause menu or phone | Make sure **Hide in pause menu / phone** is on. It relies on Menyoo's engine probes; if they can't be resolved on your game build the plugin logs `pause/phone detection: running_fn=false paused_flag=false` and the HUD stays visible - please open an issue with that log line |
 | HUD disappears when alt-tabbing | Intended: the overlay hides while the game is not the active window |
 | HUD in the wrong place on an ultrawide / odd resolution | Use *Position* and *Offset X/Y* |
 | Speed reads a little high/low | Speed is derived from position change; it is accurate to within a few percent and ignores teleports |
