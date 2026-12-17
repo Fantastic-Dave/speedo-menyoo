@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.7.0
+- The HUD now hides while the in-car radio wheel is open (new toggle **Hide when radio wheel is open**, on by default). It is detected through the game's UI app check and by holding D-Pad Left or the radio key (new setting **Radio wheel key**, default Q).
+- Diagnostics report what triggered the radio hiding.
+
 ## 2.6.0
 - Three layout variants each for planes (Classic / Glass tapes / HUD), helicopters (Compass / Panel / Bars) and boats (Half dial / Digital / Round dial), with a separate selector per vehicle type.
 

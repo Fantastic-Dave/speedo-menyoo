@@ -7,6 +7,7 @@
 pub mod gfx;
 #[cfg(windows)]
 mod win;
+mod radio;
 
 use std::f32::consts::PI;
 use std::sync::Mutex;
@@ -114,7 +115,9 @@ const INI_PATHS: [&str; 2] = ["menyooStuff/plugins/speedo.ini", "speedo.ini"];
 
 fn save_ini() {
     let s = format!(
-        "plane_var={}\nheli_var={}\nboat_var={}\nair_unit={}\nairsea_ui={}\nskin_id={}\nhide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        "hide_radio={}\nradio_key={}\nplane_var={}\nheli_var={}\nboat_var={}\nair_unit={}\nairsea_ui={}\nskin_id={}\nhide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        radio::HIDE_RADIO.load(Relaxed) as u8,
+        radio::RADIO_KEY.load(Relaxed),
         PLANE_VAR.load(Relaxed),
         HELI_VAR.load(Relaxed),
         BOAT_VAR.load(Relaxed),
@@ -154,6 +157,8 @@ fn load_ini() {
             let Ok(i) = v.trim().parse::<i32>() else { continue };
             let n = i.max(0) as u32;
             match k.trim() {
+                "hide_radio" => radio::HIDE_RADIO.store(n != 0, Relaxed),
+                "radio_key" => radio::RADIO_KEY.store(n.min(radio::KEYS.len() as u32 - 1), Relaxed),
                 "plane_var" => PLANE_VAR.store(n.min(2), Relaxed),
                 "heli_var" => HELI_VAR.store(n.min(2), Relaxed),
                 "boat_var" => BOAT_VAR.store(n.min(2), Relaxed),
@@ -357,6 +362,14 @@ fn ui_blocked(ctx: &PluginContext) -> bool {
     false
 }
 
+fn uiapp_running_fn() -> Option<extern "system" fn(u32) -> u8> {
+    let g = PROBE.lock().unwrap_or_else(|e| e.into_inner());
+    match g.as_ref() {
+        Some(Some(p)) if p.running_fn != 0 => Some(unsafe { std::mem::transmute::<usize, extern "system" fn(u32) -> u8>((p.base + p.running_fn) as usize) }),
+        _ => None,
+    }
+}
+
 // ---------- vehicle data ----------
 fn read_real_gear(ctx: &PluginContext, veh: u64) -> Option<(f32, i32)> {
     let base = ctx.game_base();
@@ -478,10 +491,20 @@ fn air_max(kind: u8, top: f32) -> f32 {
 }
 
 fn update(ctx: PluginContext) {
-    let blocked = HIDE_UI.load(Relaxed) && ui_blocked(&ctx);
+    let in_veh = ctx.current_vehicle();
+    let mut blocked = HIDE_UI.load(Relaxed) && ui_blocked(&ctx);
+    if !blocked && radio::HIDE_RADIO.load(Relaxed) {
+        if !HIDE_UI.load(Relaxed) {
+            ui_blocked(&ctx); // make sure the UI-app probe is resolved
+        }
+        let (radio, msg) = radio::radio_open(uiapp_running_fn(), in_veh.is_some());
+        if let Some(m) = msg {
+            ctx.log_info(&m);
+        }
+        blocked = radio;
+    }
     UI_BLOCKED.store(blocked, Relaxed);
     let mut st = ST.lock().unwrap_or_else(|e| e.into_inner());
-    let in_veh = ctx.current_vehicle();
     if in_veh.is_none() && ONLY_VEH.load(Relaxed) {
         st.veh = 0;
         st.active = false;
@@ -627,7 +650,7 @@ struct Lay {
 }
 
 fn draw(ctx: PluginContext) {
-    if !SHOW.load(Relaxed) || (HIDE_UI.load(Relaxed) && UI_BLOCKED.load(Relaxed)) {
+    if !SHOW.load(Relaxed) || UI_BLOCKED.load(Relaxed) {
         if let Ok(mut g) = SNAP.lock() {
             *g = None;
         }
@@ -893,6 +916,13 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
             format!("Vehicle: {} (model type byte {}), tracking {}", kind_name, tb, if active { "active" } else { "idle" }),
             format!("Attitude from vehicle matrix: {}", if att { "ok" } else { "not available (n/a on road vehicles)" }),
             format!("Pause/phone probes: {}", probe_txt),
+            format!(
+                "Radio wheel hiding: {} | key {} + D-Pad Left | last trigger: {} | ui apps seen: {}",
+                if radio::HIDE_RADIO.load(Relaxed) { "on" } else { "off" },
+                radio::KEYS[(radio::RADIO_KEY.load(Relaxed) as usize).min(radio::KEYS.len() - 1)].0,
+                radio::source_name(),
+                radio::SEEN.lock().map(|s| if s.is_empty() { "none".to_string() } else { s.join(", ") }).unwrap_or_default()
+            ),
             format!("Gear/RPM: {}", if CACHE_BAD.load(Relaxed) { "simulated (real transmission data unavailable)" } else if REAL.load(Relaxed) { "real (if in a car) " } else { "simulated (disabled)" }),
             format!("Overlay window: {}{}", if WIN_OK.load(Relaxed) { "running" } else { "not running - using built-in overlay" }, if gwh != 0 { format!(", game window {}x{}", gwh >> 16, gwh & 0xFFFF) } else { String::new() }),
             format!("Font: {}", if FONT_OK.load(Relaxed) { "system font loaded" } else { "NOT loaded (text will be missing)" }),
@@ -909,6 +939,29 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
         HIDE_UI.load(Relaxed),
         |on| {
             HIDE_UI.store(on, Relaxed);
+            save_ini();
+        },
+    );
+    menu.on_toggle(
+        "Hide when radio wheel is open",
+        "Hides the speedometer while the in-car radio wheel is open (game UI check, plus holding D-Pad Left or the radio key below).",
+        radio::HIDE_RADIO.load(Relaxed),
+        |on| {
+            radio::HIDE_RADIO.store(on, Relaxed);
+            save_ini();
+        },
+    );
+    menu.on_slider(
+        "Radio wheel key (0 Q, 1 E, 2 R, 3 T, 4 Z, 5 X, 6 C, 7 V, 8 off)",
+        "The keyboard key you hold to open the radio wheel in a vehicle. Controller D-Pad Left is always checked. Remembered between sessions.",
+        radio::RADIO_KEY.load(Relaxed) as f32,
+        0.0,
+        (radio::KEYS.len() - 1) as f32,
+        1.0,
+        move |v| {
+            let i = (v.round() as u32).min(radio::KEYS.len() as u32 - 1);
+            radio::RADIO_KEY.store(i, Relaxed);
+            ctx.log_info(&format!("speedo radio key: {}", radio::KEYS[i as usize].0));
             save_ini();
         },
     );
@@ -1127,7 +1180,7 @@ pub unsafe extern "C" fn menyoo_plugin_init(
             api,
             out_info,
             c"Speedometer",
-            c"2.6.0",
+            c"2.7.0",
             c"you",
             c"NFS Most Wanted / Forza Horizon style speedometer with four styles",
             on_init,

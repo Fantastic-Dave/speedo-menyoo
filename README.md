@@ -16,6 +16,7 @@ click-through overlay window on top of the game.
 - Smooth anti-aliased rendering, italic tabular digits, glowing needle / arc, redline zone.
 - Shows **only while you are in a vehicle** (toggle to also show on foot).
 - **Hides itself in the pause menu, map and phone** (including the phone camera) - toggle, on by default.
+- **Hides itself while the in-car radio wheel is open**, so it never covers the station list - toggle, on by default.
 - km/h or mph, auto or fixed gauge maximum.
 - Fully adjustable layout: size 50-160 %, position presets, X/Y offsets, colour theme (7), background opacity,
   show/hide gear and unit label.
@@ -69,6 +70,8 @@ Menyoo menu -> **Plugins -> Speedometer**:
 | Dial skin 0-8 | 0 default (white face, red needle), 1-7 the colour-theme skins, 8 your own `speedo_face.png` / `speedo_needle.png`. **Remembered between sessions** |
 | Show speedometer | Master on/off |
 | Hide in pause menu / phone | On (default) = hidden while the pause menu / map / phone / phone camera is open |
+| Hide when radio wheel is open | On (default) = hidden while the radio wheel is open. Uses the game's UI check plus holding **D-Pad Left** (controller) or the radio key (keyboard); a quick tap to skip a station doesn't hide it |
+| Radio wheel key (0-8) | Keyboard key you hold for the radio wheel: 0 Q (default), 1 E, 2 R, 3 T, 4 Z, 5 X, 6 C, 7 V, 8 off (controller only). Set it to match your game's key binding |
 | Only show in vehicle | On = only while driving (default). Off = also on foot |
 | Road vehicle style | 0 Most Wanted dial, 1 Horizon digital, 2 Minimal bar, 3 Sport arc |
 | Plane style / Helicopter style / Boat style | 0-2 layout variant per vehicle type (see below). Remembered |
@@ -122,6 +125,7 @@ Make your own (see `skins/TEMPLATE_*_guide.png`):
 | Plugin not listed | Check the DLL is directly in `menyooStuff\plugins\`, use **Reload Plugins**, and check the Load Errors list in Native Plugins |
 | Nothing appears while driving | Make sure the game is in **Borderless Windowed**; check *Show speedometer* and *Smooth overlay window* are on; try turning *Smooth overlay window* off to use the built-in overlay |
 | HUD still shows over the pause menu or phone | Make sure **Hide in pause menu / phone** is on. It relies on Menyoo's engine probes; if they can't be resolved on your game build the plugin logs `pause/phone detection: running_fn=false paused_flag=false` and the HUD stays visible - please open an issue with that log line |
+| HUD still shows over the radio wheel | Make sure **Hide when radio wheel is open** is on and **Radio wheel key** matches the key you hold in-game. Run diagnostics after opening the wheel: the `Radio wheel hiding` line shows what triggered it and which game UI apps were seen |
 | HUD disappears when alt-tabbing | Intended: the overlay hides while the game is not the active window |
 | HUD in the wrong place on an ultrawide / odd resolution | Use *Position* and *Offset X/Y* |
 | Speed reads a little high/low | Speed is derived from position change; it is accurate to within a few percent and ignores teleports |
