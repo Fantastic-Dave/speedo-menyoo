@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2.9.0
+- The smooth overlay now draws at **30 Hz** (was about 125 Hz), cutting its CPU use to roughly a quarter.
 - **50 designer dial skins** (selector now 0-58): Classic Cluster, Retro Muscle, Carbon GT, Neon Grid, Track Day, Rally, Amber Dash, Ice Blue, Brushed Steel, Sunset Drive, then Alpine Night to Studio White. Each has its own face and needle PNG embedded in the DLL; 1024px copies are in `skins/`. Saved skin ids above 8 are restored.
 - **Eight new digital road styles** (Road vehicle style 0-11): Ribbon, Half arc, Seven-segment, Hyper LED, PRND minimal, Rev ring, Dot matrix, Dual pane.
 

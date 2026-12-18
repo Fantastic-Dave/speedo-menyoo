@@ -14,6 +14,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gfx::{Gfx, Params};
 
+/// The overlay is re-rendered and presented at this rate (the game keeps updating the data at its own
+/// tick rate; the HUD just samples it). 30 Hz is smooth enough for gauges and costs about a quarter
+/// of the CPU of the old ~125 Hz loop.
+const OVERLAY_HZ: u64 = 30;
+
 pub struct Handle {
     stop: Arc<AtomicBool>,
     th: Option<JoinHandle<()>>,
@@ -328,6 +333,8 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
         let mut visible = false;
         let mut last_top = Instant::now();
         let mut pm: Option<tiny_skia::Pixmap> = None;
+        let frame_dt = Duration::from_micros(1_000_000 / OVERLAY_HZ);
+        let mut next_frame = Instant::now();
 
         while !stop.load(Relaxed) {
             let mut msg = std::mem::zeroed::<MSG>();
@@ -335,7 +342,12 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            std::thread::sleep(Duration::from_millis(8));
+            // fixed-rate pacing: wait out the rest of the frame, never try to catch up after a stall
+            let now = Instant::now();
+            if now < next_frame {
+                std::thread::sleep(next_frame - now);
+            }
+            next_frame = (next_frame + frame_dt).max(Instant::now());
 
             let want_skin = crate::SKIN_ID.load(Relaxed);
             if want_skin != skin_loaded {

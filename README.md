@@ -67,7 +67,7 @@ Menyoo menu -> **Plugins -> Speedometer**:
 
 | Option | What it does |
 |---|---|
-| Smooth overlay window | On = anti-aliased overlay window. Off = the built-in blocky Menyoo overlay (works in exclusive fullscreen) |
+| Smooth overlay window | On = anti-aliased overlay window, drawn at 30 Hz to save resources. Off = the built-in blocky Menyoo overlay (works in exclusive fullscreen) |
 | Dial skin (PNG face + needle) | On = PNG dial for the Most Wanted style. Off = vector dial |
 | Dial skin 0-58 | 0 default (white face, red needle), 1-7 colour themes, 8 your own `speedo_face.png` / `speedo_needle.png`, 9-58 designer skins (below). **Remembered between sessions** |
 | Show speedometer | Master on/off |
