@@ -8,6 +8,7 @@ pub mod gfx;
 #[cfg(windows)]
 mod win;
 mod radio;
+mod update;
 
 use std::f32::consts::PI;
 use std::sync::Mutex;
@@ -115,7 +116,8 @@ const INI_PATHS: [&str; 2] = ["menyooStuff/plugins/speedo.ini", "speedo.ini"];
 
 fn save_ini() {
     let s = format!(
-        "hide_radio={}\nradio_key={}\nplane_var={}\nheli_var={}\nboat_var={}\nair_unit={}\nairsea_ui={}\nskin_id={}\nhide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        "auto_update={}\nhide_radio={}\nradio_key={}\nplane_var={}\nheli_var={}\nboat_var={}\nair_unit={}\nairsea_ui={}\nskin_id={}\nhide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        update::MODE.load(std::sync::atomic::Ordering::SeqCst),
         radio::HIDE_RADIO.load(Relaxed) as u8,
         radio::RADIO_KEY.load(Relaxed),
         PLANE_VAR.load(Relaxed),
@@ -157,6 +159,7 @@ fn load_ini() {
             let Ok(i) = v.trim().parse::<i32>() else { continue };
             let n = i.max(0) as u32;
             match k.trim() {
+                "auto_update" => update::MODE.store(n.min(2), std::sync::atomic::Ordering::SeqCst),
                 "hide_radio" => radio::HIDE_RADIO.store(n != 0, Relaxed),
                 "radio_key" => radio::RADIO_KEY.store(n.min(radio::KEYS.len() as u32 - 1), Relaxed),
                 "plane_var" => PLANE_VAR.store(n.min(2), Relaxed),
@@ -863,6 +866,7 @@ fn sport(p: &mut Pen, l: &Lay) {
 // ---------- plugin glue ----------
 fn on_init(ctx: PluginContext) -> Result<(), String> {
     load_ini();
+    update::on_load();
     let menu = ctx
         .register_submenu("Speedometer", "NFS Most Wanted / Forza Horizon style speedometer HUD")
         .ok_or_else(|| "failed to register submenu".to_owned())?;
@@ -917,6 +921,12 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
             format!("Attitude from vehicle matrix: {}", if att { "ok" } else { "not available (n/a on road vehicles)" }),
             format!("Pause/phone probes: {}", probe_txt),
             format!(
+                "Version {} | auto update {} | {}",
+                update::VERSION,
+                update::MODE_NAMES[update::MODE.load(std::sync::atomic::Ordering::SeqCst).min(2) as usize],
+                update::STATUS.lock().map(|s| if s.is_empty() { "no check yet".to_string() } else { s.clone() }).unwrap_or_default()
+            ),
+            format!(
                 "Radio wheel hiding: {} | key {} + D-Pad Left | last trigger: {} | ui apps seen: {}",
                 if radio::HIDE_RADIO.load(Relaxed) { "on" } else { "off" },
                 radio::KEYS[(radio::RADIO_KEY.load(Relaxed) as usize).min(radio::KEYS.len() - 1)].0,
@@ -942,6 +952,23 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
             save_ini();
         },
     );
+    menu.on_slider(
+        "Auto update (0 off, 1 ask, 2 on)",
+        "2 = installs new versions from GitHub by itself when the game starts, 1 = asks first, 0 = never checks. A new version loads at the next game start or with Menyoo's Reload Plugins.",
+        update::MODE.load(std::sync::atomic::Ordering::SeqCst) as f32,
+        0.0,
+        2.0,
+        1.0,
+        move |v| {
+            let i = (v.round() as u32).min(2);
+            update::MODE.store(i, std::sync::atomic::Ordering::SeqCst);
+            ctx.log_info(&format!("speedo auto update: {}", update::MODE_NAMES[i as usize]));
+            save_ini();
+        },
+    );
+    menu.on_action("Check for updates now", "Checks GitHub for a newer version and installs it (whatever the Auto update setting). It loads at the next game start or with Menyoo's Reload Plugins.", || {
+        update::check_now_from_menu();
+    });
     menu.on_toggle(
         "Hide when radio wheel is open",
         "Hides the speedometer while the in-car radio wheel is open (game UI check, plus holding D-Pad Left or the radio key below).",
@@ -1161,6 +1188,7 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
 }
 
 fn on_tick(ctx: PluginContext) {
+    update::on_tick(&ctx);
     update(ctx);
     draw(ctx);
 }
@@ -1180,7 +1208,7 @@ pub unsafe extern "C" fn menyoo_plugin_init(
             api,
             out_info,
             c"Speedometer",
-            c"2.7.0",
+            std::ffi::CStr::from_bytes_with_nul_unchecked(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()),
             c"you",
             c"NFS Most Wanted / Forza Horizon style speedometer with four styles",
             on_init,
@@ -1198,6 +1226,7 @@ pub extern "C" fn menyoo_plugin_tick() {
 }
 
 fn on_shutdown(_ctx: PluginContext) {
+    update::on_unload();
     WIN_OK.store(false, Relaxed);
     #[cfg(windows)]
     if let Some(mut h) = WIN.lock().unwrap_or_else(|e| e.into_inner()).take() {

@@ -30,4 +30,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: SpeedoMenyoo.zip
+          files: |
+            SpeedoMenyoo.zip
+            target/release/speedo_menyoo.dll

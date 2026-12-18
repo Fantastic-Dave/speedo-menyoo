@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.0
+- **Automatic updates** from this repository's GitHub releases (setting **Auto update**: on by default, ask, or off; plus **Check for updates now**). Downloads are checked against GitHub's size and SHA-256, and a new version that keeps failing to start is rolled back automatically.
+- Releases now also include the bare `speedo_menyoo.dll` (used by the updater).
+
 ## 2.7.0
 - The HUD now hides while the in-car radio wheel is open (new toggle **Hide when radio wheel is open**, on by default). It is detected through the game's UI app check and by holding D-Pad Left or the radio key (new setting **Radio wheel key**, default Q).
 - Diagnostics report what triggered the radio hiding.

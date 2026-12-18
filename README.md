@@ -22,6 +22,7 @@ click-through overlay window on top of the game.
   show/hide gear and unit label.
 - Optional **PNG skins**: replace the dial face and needle with your own art (7 ready-made themes included).
 - Gear and RPM read from the vehicle when possible, with a simulated fallback.
+- **Updates itself** from this repository's GitHub releases (on by default; can ask first or be turned off). The download's size and SHA-256 are checked, and a new version that keeps failing to start is rolled back automatically.
 - Settings are saved automatically to `speedo.ini`.
 
 ## Requirements
@@ -85,6 +86,8 @@ Menyoo menu -> **Plugins -> Speedometer**:
 | Background opacity % | 0-100 |
 | Show gear / Show unit label | On/off |
 | Gauge max | 0 = automatic, otherwise 160-400 |
+| Auto update (0-2) | 2 on (default) = installs new versions by itself when the game starts, 1 ask = a Yes / No box first, 0 off = never checks |
+| Check for updates now | Checks GitHub straight away and installs a newer version, whatever the Auto update setting |
 | Run diagnostics | Shows (and logs) what the plugin detected: vehicle type, attitude data, pause/phone probes, overlay window and font. Attach this to bug reports |
 | Reset layout | Position, offsets, size, opacity, theme and skin back to defaults |
 | Real gear / RPM (experimental) | Read the vehicle's transmission data. Off = simulated gear and RPM |
@@ -117,6 +120,17 @@ Make your own (see `skins/TEMPLATE_*_guide.png`):
   (135 degrees) and runs 270 degrees clockwise to the bottom-right. Speed, gear and unit are drawn on top.
 - **Needle:** square PNG, needle pointing straight **up**, pivot exactly at the image centre. The hub is drawn on top.
 - Transparent backgrounds are supported.
+
+## Automatic updates
+When the game starts (and the plugin is installed in `menyooStuff\plugins`), the plugin asks GitHub for the latest release of this repository in the background. If there is a newer version it:
+
+1. downloads that release's `speedo_menyoo.dll`, and checks that its size and SHA-256 match what GitHub reports, that it is a 64-bit DLL, and that everything it needs exists on your PC;
+2. renames the running DLL to `speedo_menyoo.dll.old` and puts the new one in its place (Menyoo only loads `.dll` files, so the old copy is never loaded);
+3. shows a notification. The new version runs from the next game start, or straight away with Menyoo's **Reload Plugins**.
+
+Once the new version has been running for a minute, `speedo_menyoo.dll.old` is deleted. If it is loaded three times without getting that far, the previous version is put back automatically and that release is skipped from then on. The updater keeps its state in `speedo_update.txt` next to the DLL.
+
+Set **Auto update** to `1` to be asked first (a Yes / No box at game start) or `0` to turn it off. The only network requests are to `api.github.com` (the latest-release info) and `github.com` (the release download), with user agent `speedo-menyoo/<version>`. **Run diagnostics** shows the version and the result of the last check.
 
 ## Troubleshooting
 | Symptom | Fix |
