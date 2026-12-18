@@ -16,7 +16,8 @@ click-through overlay window on top of the game.
 - Smooth anti-aliased rendering, italic tabular digits, glowing needle / arc, redline zone.
 - Shows **only while you are in a vehicle** (toggle to also show on foot).
 - **Hides itself in the pause menu, map and phone** (including the phone camera) - toggle, on by default.
-- **Hides itself while the in-car radio wheel is open**, so it never covers the station list - toggle, on by default.
+- **Hides itself while the in-car radio wheel is open or any D-Pad button is held** in a vehicle, so it never covers the station list or other wheels - toggle, on by default.
+- **Hides itself while the engine is off** - toggle, on by default.
 - km/h or mph, auto or fixed gauge maximum.
 - Fully adjustable layout: size 50-160 %, position presets, X/Y offsets, colour theme (7), background opacity,
   show/hide gear and unit label.
@@ -71,7 +72,8 @@ Menyoo menu -> **Plugins -> Speedometer**:
 | Dial skin 0-8 | 0 default (white face, red needle), 1-7 the colour-theme skins, 8 your own `speedo_face.png` / `speedo_needle.png`. **Remembered between sessions** |
 | Show speedometer | Master on/off |
 | Hide in pause menu / phone | On (default) = hidden while the pause menu / map / phone / phone camera is open |
-| Hide when radio wheel is open | On (default) = hidden while the radio wheel is open. Uses the game's UI check plus holding **D-Pad Left** (controller) or the radio key (keyboard); a quick tap to skip a station doesn't hide it |
+| Hide when radio wheel is open / D-Pad held | On (default) = hidden while the radio wheel is open (the game's UI check), while **any D-Pad button** is held in a vehicle (controller), or while the radio key is held (keyboard; a quick tap to skip a station doesn't hide it) |
+| Hide when engine is off | On (default) = hidden while the vehicle's engine is switched off. If the engine state can't be read on your game build the HUD stays visible (Run diagnostics shows `engine: unknown`) |
 | Radio wheel key (0-8) | Keyboard key you hold for the radio wheel: 0 Q (default), 1 E, 2 R, 3 T, 4 Z, 5 X, 6 C, 7 V, 8 off (controller only). Set it to match your game's key binding |
 | Only show in vehicle | On = only while driving (default). Off = also on foot |
 | Road vehicle style | 0 Most Wanted dial, 1 Horizon digital, 2 Minimal bar, 3 Sport arc |

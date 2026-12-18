@@ -5,8 +5,8 @@
 //!    radio-wheel app names (UI apps are keyed by joaat of their plain name, e.g. "phone", "map").
 //!    A candidate that reports "running" for more than `STUCK_AFTER` continuously is treated as a
 //!    false match (the wheel is only ever held open briefly) and ignored until it stops.
-//! 2. Input: while in a vehicle and the game window is in front, holding the radio button
-//!    (controller D-Pad Left, or the chosen keyboard key) for longer than a short tap.
+//! 2. Input: while in a vehicle and the game window is in front, any controller D-Pad button held (at once), or the
+//!    chosen keyboard radio key held for longer than a short tap.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -47,7 +47,7 @@ const CANDIDATES: [&str; 14] = [
     "wheel",
 ];
 
-/// A tap shorter than this switches station without opening the wheel; don't flicker the HUD for it.
+/// A keyboard tap shorter than this switches station without opening the wheel; don't flicker the HUD for it.
 const HOLD_DELAY: Duration = Duration::from_millis(180);
 const STUCK_AFTER: Duration = Duration::from_secs(10);
 
@@ -75,7 +75,7 @@ struct Cand {
 
 struct State {
     cands: Vec<Cand>,
-    held_since: Option<Instant>,
+    key_since: Option<Instant>,
     was_hidden: bool,
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn radio_open(running: Option<extern "system" fn(u32) -> u8>, in_vehi
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let st = g.get_or_insert_with(|| State {
         cands: CANDIDATES.iter().map(|&n| Cand { name: n, hash: joaat(n), since: None, logged: false }).collect(),
-        held_since: None,
+        key_since: None,
         was_hidden: false,
     });
     let now = Instant::now();
@@ -124,13 +124,13 @@ pub(crate) fn radio_open(running: Option<extern "system" fn(u32) -> u8>, in_vehi
     }
 
     // 2. input (only meaningful in a vehicle with the game in front)
-    let (pad, key) = if in_vehicle && game_focused() { (pad_dpad_left(), key_down()) } else { (false, false) };
-    if pad || key {
-        st.held_since.get_or_insert(now);
+    let (pad, key) = if in_vehicle && game_focused() { (pad_dpad_any(), key_down()) } else { (false, false) };
+    if key {
+        st.key_since.get_or_insert(now);
     } else {
-        st.held_since = None;
+        st.key_since = None;
     }
-    let held = st.held_since.is_some_and(|t| now.duration_since(t) >= HOLD_DELAY);
+    let held = pad || st.key_since.is_some_and(|t| now.duration_since(t) >= HOLD_DELAY);
 
     let hidden = app || held;
     if hidden && !st.was_hidden {
@@ -143,7 +143,7 @@ pub(crate) fn radio_open(running: Option<extern "system" fn(u32) -> u8>, in_vehi
 pub(crate) fn source_name() -> &'static str {
     match LAST_SOURCE.load(Relaxed) {
         1 => "game UI app",
-        2 => "controller D-Pad Left",
+        2 => "controller D-Pad",
         3 => "keyboard key",
         _ => "not triggered yet",
     }
@@ -174,7 +174,7 @@ fn key_down() -> bool {
 
 /// XInput loaded at runtime so a missing XInput DLL just disables the controller check.
 #[cfg(windows)]
-fn pad_dpad_left() -> bool {
+fn pad_dpad_any() -> bool {
     use std::sync::OnceLock;
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
     #[repr(C)]
@@ -204,7 +204,7 @@ fn pad_dpad_left() -> bool {
         None
     });
     let Some(f) = *f else { return false };
-    const DPAD_LEFT: u16 = 0x0004;
+    const DPAD_ANY: u16 = 0x000F; // up, down, left, right
     // XInputGetState on an empty slot can be slow, so empty slots are only re-checked every 2 s.
     static EMPTY_UNTIL: Mutex<[Option<Instant>; 4]> = Mutex::new([None; 4]);
     let now = Instant::now();
@@ -217,7 +217,7 @@ fn pad_dpad_left() -> bool {
         let mut p = Pad::default();
         if unsafe { f(i as u32, &mut p) } == 0 {
             empty[i] = None;
-            down |= p.buttons & DPAD_LEFT != 0;
+            down |= p.buttons & DPAD_ANY != 0;
         } else {
             empty[i] = Some(now + Duration::from_secs(2));
         }
@@ -234,7 +234,7 @@ fn key_down() -> bool {
     false
 }
 #[cfg(not(windows))]
-fn pad_dpad_left() -> bool {
+fn pad_dpad_any() -> bool {
     false
 }
 

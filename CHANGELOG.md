@@ -2,6 +2,8 @@
 
 ## 2.8.0
 - **Automatic updates** from this repository's GitHub releases (setting **Auto update**: on by default, ask, or off; plus **Check for updates now**). Downloads are checked against GitHub's size and SHA-256, and a new version that keeps failing to start is rolled back automatically.
+- The HUD now hides while **any D-Pad button** is held in a vehicle (was D-Pad Left only), with no tap delay.
+- New toggle **Hide when engine is off** (on by default): the HUD disappears while the vehicle's engine is switched off.
 - Releases now also include the bare `speedo_menyoo.dll` (used by the updater).
 
 ## 2.7.0

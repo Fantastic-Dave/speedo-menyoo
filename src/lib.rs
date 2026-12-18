@@ -46,6 +46,9 @@ pub(crate) static AIRSEA_UI: AtomicBool = AtomicBool::new(true);
 pub(crate) static SKIN_ID: AtomicU32 = AtomicU32::new(0);
 pub(crate) static USE_SKIN: AtomicBool = AtomicBool::new(true);
 pub(crate) static HIDE_UI: AtomicBool = AtomicBool::new(true);
+static HIDE_ENGINE_OFF: AtomicBool = AtomicBool::new(true);
+/// Last engine read, for diagnostics: 0 unknown, 1 on, 2 off.
+static ENGINE_STATE: AtomicU32 = AtomicU32::new(0);
 static UI_BLOCKED: AtomicBool = AtomicBool::new(false);
 static USE_WIN: AtomicBool = AtomicBool::new(true);
 static WIN_OK: AtomicBool = AtomicBool::new(false);
@@ -116,7 +119,8 @@ const INI_PATHS: [&str; 2] = ["menyooStuff/plugins/speedo.ini", "speedo.ini"];
 
 fn save_ini() {
     let s = format!(
-        "auto_update={}\nhide_radio={}\nradio_key={}\nplane_var={}\nheli_var={}\nboat_var={}\nair_unit={}\nairsea_ui={}\nskin_id={}\nhide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        "hide_engine_off={}\nauto_update={}\nhide_radio={}\nradio_key={}\nplane_var={}\nheli_var={}\nboat_var={}\nair_unit={}\nairsea_ui={}\nskin_id={}\nhide_ui={}\nskin={}\nwin={}\nshow={}\nstyle={}\nmph={}\nsize={}\npos={}\nmax={}\nreal={}\nonly_veh={}\noff_x={}\noff_y={}\naccent={}\nbg={}\ngear={}\nunit={}\n",
+        HIDE_ENGINE_OFF.load(Relaxed) as u8,
         update::MODE.load(std::sync::atomic::Ordering::SeqCst),
         radio::HIDE_RADIO.load(Relaxed) as u8,
         radio::RADIO_KEY.load(Relaxed),
@@ -159,6 +163,7 @@ fn load_ini() {
             let Ok(i) = v.trim().parse::<i32>() else { continue };
             let n = i.max(0) as u32;
             match k.trim() {
+                "hide_engine_off" => HIDE_ENGINE_OFF.store(n != 0, Relaxed),
                 "auto_update" => update::MODE.store(n.min(2), std::sync::atomic::Ordering::SeqCst),
                 "hide_radio" => radio::HIDE_RADIO.store(n != 0, Relaxed),
                 "radio_key" => radio::RADIO_KEY.store(n.min(radio::KEYS.len() as u32 - 1), Relaxed),
@@ -373,6 +378,32 @@ fn uiapp_running_fn() -> Option<extern "system" fn(u32) -> u8> {
     }
 }
 
+/// Whether the vehicle's engine is running: bit 29 of `[lights/engine component + 0x220]`, the same flag Menyoo's
+/// engine toggle and co-op engine sync use. None = can't be read on this game build (treated as running).
+fn engine_running(ctx: &PluginContext, veh: u64) -> Option<bool> {
+    let base = ctx.game_base();
+    if base == 0 || veh < 0x10000 {
+        return None;
+    }
+    let eid_off = ctx.lookup_rva("ped_entity_id").unwrap_or(0x9c);
+    let ent_id = ctx.safe_read::<u32>(veh + eid_off)?;
+    if ent_id == 0 {
+        return None;
+    }
+    for key in ["get_veh_lights_comp", "fn_get_veh_lights_comp", "get_veh_engine_comp", "fn_get_veh_engine_comp"] {
+        let Some(rva) = ctx.lookup_rva(key).filter(|&r| r != 0) else { continue };
+        let f: extern "system" fn(u32) -> u64 = unsafe { std::mem::transmute((base + rva) as usize) };
+        let comp = f(ent_id);
+        if comp <= 0x10000 {
+            continue;
+        }
+        if let Some(w) = ctx.safe_read::<u32>(comp + 0x220) {
+            return Some(w & (1 << 29) != 0);
+        }
+    }
+    None
+}
+
 // ---------- vehicle data ----------
 fn read_real_gear(ctx: &PluginContext, veh: u64) -> Option<(f32, i32)> {
     let base = ctx.game_base();
@@ -505,6 +536,13 @@ fn update(ctx: PluginContext) {
             ctx.log_info(&m);
         }
         blocked = radio;
+    }
+    if let Some(v) = in_veh {
+        let eng = engine_running(&ctx, v);
+        ENGINE_STATE.store(match eng { None => 0, Some(true) => 1, Some(false) => 2 }, Relaxed);
+        if !blocked && HIDE_ENGINE_OFF.load(Relaxed) && eng == Some(false) {
+            blocked = true;
+        }
     }
     UI_BLOCKED.store(blocked, Relaxed);
     let mut st = ST.lock().unwrap_or_else(|e| e.into_inner());
@@ -921,13 +959,18 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
             format!("Attitude from vehicle matrix: {}", if att { "ok" } else { "not available (n/a on road vehicles)" }),
             format!("Pause/phone probes: {}", probe_txt),
             format!(
+                "Hide when engine off: {} | engine: {}",
+                if HIDE_ENGINE_OFF.load(Relaxed) { "on" } else { "off" },
+                ["unknown (can't be read - HUD stays visible)", "running", "off"][ENGINE_STATE.load(Relaxed).min(2) as usize]
+            ),
+            format!(
                 "Version {} | auto update {} | {}",
                 update::VERSION,
                 update::MODE_NAMES[update::MODE.load(std::sync::atomic::Ordering::SeqCst).min(2) as usize],
                 update::STATUS.lock().map(|s| if s.is_empty() { "no check yet".to_string() } else { s.clone() }).unwrap_or_default()
             ),
             format!(
-                "Radio wheel hiding: {} | key {} + D-Pad Left | last trigger: {} | ui apps seen: {}",
+                "Radio wheel / D-Pad hiding: {} | key {} + any D-Pad | last trigger: {} | ui apps seen: {}",
                 if radio::HIDE_RADIO.load(Relaxed) { "on" } else { "off" },
                 radio::KEYS[(radio::RADIO_KEY.load(Relaxed) as usize).min(radio::KEYS.len() - 1)].0,
                 radio::source_name(),
@@ -970,8 +1013,17 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
         update::check_now_from_menu();
     });
     menu.on_toggle(
-        "Hide when radio wheel is open",
-        "Hides the speedometer while the in-car radio wheel is open (game UI check, plus holding D-Pad Left or the radio key below).",
+        "Hide when engine is off",
+        "Hides the speedometer while the vehicle's engine is switched off.",
+        HIDE_ENGINE_OFF.load(Relaxed),
+        |on| {
+            HIDE_ENGINE_OFF.store(on, Relaxed);
+            save_ini();
+        },
+    );
+    menu.on_toggle(
+        "Hide when radio wheel is open / D-Pad held",
+        "Hides the speedometer while the in-car radio wheel is open or any D-Pad button is held in a vehicle (plus the radio key below).",
         radio::HIDE_RADIO.load(Relaxed),
         |on| {
             radio::HIDE_RADIO.store(on, Relaxed);
