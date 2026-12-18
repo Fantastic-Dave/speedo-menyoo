@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.9.0
+- **50 designer dial skins** (selector now 0-58): Classic Cluster, Retro Muscle, Carbon GT, Neon Grid, Track Day, Rally, Amber Dash, Ice Blue, Brushed Steel, Sunset Drive, then Alpine Night to Studio White. Each has its own face and needle PNG embedded in the DLL; 1024px copies are in `skins/`. Saved skin ids above 8 are restored.
+- **Eight new digital road styles** (Road vehicle style 0-11): Ribbon, Half arc, Seven-segment, Hyper LED, PRND minimal, Rev ring, Dot matrix, Dual pane.
+
 ## 2.8.0
 - **Automatic updates** from this repository's GitHub releases (setting **Auto update**: on by default, ask, or off; plus **Check for updates now**). Downloads are checked against GitHub's size and SHA-256, and a new version that keeps failing to start is rolled back automatically.
 - The HUD now hides while **any D-Pad button** is held in a vehicle (was D-Pad Left only), with no tap delay.

@@ -6,6 +6,9 @@ use std::f32::consts::PI;
 
 use tiny_skia::*;
 
+pub mod skins;
+pub mod digital;
+
 pub const BASE_W: f32 = 360.0;
 pub const BASE_H: f32 = 300.0;
 pub const PAD: f32 = 28.0;
@@ -294,10 +297,11 @@ impl Gfx {
     pub fn render(&mut self, pm: &mut Pixmap, p: &Params, s: f32) {
         pm.fill(Color::TRANSPARENT);
         let tf = Transform::from_scale(s, s).post_translate(PAD * s, PAD * s);
-        match (p.kind, p.style.min(3)) {
+        match (p.kind, p.style.min(11)) {
             (1, _) => match p.variant { 1 => self.plane_tapes(pm, tf, p, s), 2 => self.plane_hud(pm, tf, p, s), _ => self.plane(pm, tf, p, s) },
             (2, _) => match p.variant { 1 => self.heli_panel(pm, tf, p, s), 2 => self.heli_bars(pm, tf, p, s), _ => self.heli(pm, tf, p, s) },
             (3, _) => match p.variant { 1 => self.boat_digital(pm, tf, p, s), 2 => self.boat_round(pm, tf, p, s), _ => self.boat(pm, tf, p, s) },
+            (_, 4..=11) => self.digital(pm, tf, p, s),
             (_, 0) => self.dial(pm, tf, p, s),
             (_, 1) => self.horizon(pm, tf, p, s),
             (_, 2) => self.minimal(pm, tf, p, s),

@@ -17,4 +17,18 @@ fn main() {
         g.make_face(512, a, 0.8).save_png(format!("{out}/face_{}.png", i + 1)).unwrap();
         Gfx::make_needle(512, a).save_png(format!("{out}/needle_{}.png", i + 1)).unwrap();
     }
+    // extra skins 9..=18: 512 px embedded copies in assets/skins, 1024 px user copies in skins/ (arg 2)
+    let user_dir = std::env::args().nth(2);
+    for id in skins::FIRST_EXTRA_SKIN..=skins::LAST_EXTRA_SKIN {
+        let mut g = Gfx::new(std::fs::read(skins::skin_font_path(id)).ok());
+        let (f, n) = g.make_skin(id, 512);
+        f.save_png(format!("{out}/face_{id}.png")).unwrap();
+        n.save_png(format!("{out}/needle_{id}.png")).unwrap();
+        if let Some(d) = &user_dir {
+            let (f, n) = g.make_skin(id, 1024);
+            let slug = skins::skin_name(id).to_lowercase().replace(' ', "-");
+            f.save_png(format!("{d}/speedo_face_{slug}.png")).unwrap();
+            n.save_png(format!("{d}/speedo_needle_{slug}.png")).unwrap();
+        }
+    }
 }

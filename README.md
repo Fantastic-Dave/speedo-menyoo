@@ -1,7 +1,7 @@
 # Speedometer for Menyoo DX12
 
 A speedometer HUD plugin for [Menyoo DX12](https://github.com/joeplenty/menyoo-dx12) (GTA VI, offline single-player).
-Four styles inspired by *Need for Speed: Most Wanted* and *Forza Horizon*, drawn anti-aliased in a transparent,
+Twelve styles, led by four inspired by *Need for Speed: Most Wanted* and *Forza Horizon*, drawn anti-aliased in a transparent,
 click-through overlay window on top of the game.
 
 ![Default Most Wanted dial (white face, red needle)](docs/preview-default-dial.png)
@@ -11,7 +11,7 @@ click-through overlay window on top of the game.
 > The previews are rendered offline with the same drawing code the plugin uses. Colours and fonts in-game may differ slightly.
 
 ## Features
-- **Four styles:** Most Wanted dial (default, white face + red needle), Horizon digital, Minimal bar, Sport arc.
+- **Twelve road styles:** Most Wanted dial (default, white face + red needle), Horizon digital, Minimal bar, Sport arc, plus eight 2026-style digital clusters.
 - **Dedicated UIs for aircraft and boats**: planes (airspeed dial, heading tape, altitude, vertical speed), helicopters (rotating compass rose, speed + vertical-speed bars, altitude) and boats (half-dial with waves and heading). Speed in knots, km/h or mph.
 - Smooth anti-aliased rendering, italic tabular digits, glowing needle / arc, redline zone.
 - Shows **only while you are in a vehicle** (toggle to also show on foot).
@@ -21,7 +21,7 @@ click-through overlay window on top of the game.
 - km/h or mph, auto or fixed gauge maximum.
 - Fully adjustable layout: size 50-160 %, position presets, X/Y offsets, colour theme (7), background opacity,
   show/hide gear and unit label.
-- Optional **PNG skins**: replace the dial face and needle with your own art (7 ready-made themes included).
+- Optional **PNG skins**: replace the dial face and needle with your own art (7 colour themes and 50 designer skins included).
 - Gear and RPM read from the vehicle when possible, with a simulated fallback.
 - **Updates itself** from this repository's GitHub releases (on by default; can ask first or be turned off). The download's size and SHA-256 are checked, and a new version that keeps failing to start is rolled back automatically.
 - Settings are saved automatically to `speedo.ini`.
@@ -69,14 +69,14 @@ Menyoo menu -> **Plugins -> Speedometer**:
 |---|---|
 | Smooth overlay window | On = anti-aliased overlay window. Off = the built-in blocky Menyoo overlay (works in exclusive fullscreen) |
 | Dial skin (PNG face + needle) | On = PNG dial for the Most Wanted style. Off = vector dial |
-| Dial skin 0-8 | 0 default (white face, red needle), 1-7 the colour-theme skins, 8 your own `speedo_face.png` / `speedo_needle.png`. **Remembered between sessions** |
+| Dial skin 0-58 | 0 default (white face, red needle), 1-7 colour themes, 8 your own `speedo_face.png` / `speedo_needle.png`, 9-58 designer skins (below). **Remembered between sessions** |
 | Show speedometer | Master on/off |
 | Hide in pause menu / phone | On (default) = hidden while the pause menu / map / phone / phone camera is open |
 | Hide when radio wheel is open / D-Pad held | On (default) = hidden while the radio wheel is open (the game's UI check), while **any D-Pad button** is held in a vehicle (controller), or while the radio key is held (keyboard; a quick tap to skip a station doesn't hide it) |
 | Hide when engine is off | On (default) = hidden while the vehicle's engine is switched off. If the engine state can't be read on your game build the HUD stays visible (Run diagnostics shows `engine: unknown`) |
 | Radio wheel key (0-8) | Keyboard key you hold for the radio wheel: 0 Q (default), 1 E, 2 R, 3 T, 4 Z, 5 X, 6 C, 7 V, 8 off (controller only). Set it to match your game's key binding |
 | Only show in vehicle | On = only while driving (default). Off = also on foot |
-| Road vehicle style | 0 Most Wanted dial, 1 Horizon digital, 2 Minimal bar, 3 Sport arc |
+| Road vehicle style | 0 Most Wanted dial, 1 Horizon digital, 2 Minimal bar, 3 Sport arc, 4-11 digital styles (see Digital styles) |
 | Plane style / Helicopter style / Boat style | 0-2 layout variant per vehicle type (see below). Remembered |
 | Custom aircraft & boat UI | On (default) = planes, helicopters and boats use their own gauges. Off = the normal style everywhere |
 | Air / sea units | 0 knots (default), 1 km/h, 2 mph - for planes, helicopters and boats. Altitude is shown in feet (knots / mph) or metres (km/h) |
@@ -100,7 +100,7 @@ Each type has **its own style selector** in the menu (road vehicles keep theirs)
 
 | Type | Menu option | 0 | 1 | 2 |
 |---|---|---|---|---|
-| Road vehicle | Road vehicle style | Most Wanted dial | Horizon digital | Minimal bar (3 = Sport arc) |
+| Road vehicle | Road vehicle style | Most Wanted dial | Horizon digital | Minimal bar (3 = Sport arc, 4-11 digital) |
 | Plane | Plane style | Classic: airspeed dial, heading tape, altitude, V/S, horizon | Glass tapes: speed + altitude tapes around a big horizon, heading strip | HUD: transparent head-up display with pitch ladder |
 | Helicopter | Helicopter style | Compass: rotating compass rose, speed/V-S bars, horizon | Panel: big horizon + digital speed / altitude / V-S, heading tape | Bars: horizontal speed / altitude / V-S bars, horizon, heading tape |
 | Boat | Boat style | Half dial with heading pill and waves | Digital: huge speed, segmented bar, heading tape, waves | Round dial with heading pill |
@@ -110,12 +110,97 @@ Speed is ground speed derived from movement (not true airspeed); altitude is the
 are read from the vehicle's world matrix, so a hovering helicopter shows where its nose points; if the matrix can't be read the plugin
 falls back to the direction of travel (no artificial horizon). The built-in blocky fallback overlay shows only the plain speed for these vehicles.
 
+## Digital styles
+The road-vehicle style selector (**Road vehicle style 0-11**) has eight digital layouts inspired by the instrument clusters of 2026-era EVs and hypercars, in addition to the four classic ones:
+
+| # | Style | Idea |
+|---|---|---|
+| 4 | Ribbon | panoramic cluster: thin full-width rev ribbon, gear left, speed centre |
+| 5 | Half arc | speed sweeps over a half-circle, big number inside, gear below |
+| 6 | Seven-segment | glowing LCD digits with ghost segments and a block speed bar |
+| 7 | Hyper LED | green / red / blue shift-light dots, big gear box, huge speed |
+| 8 | PRND minimal | floating speed with a P R N D strip and a hairline speed bar |
+| 9 | Rev ring | full rev ring with the speed inside and gear underneath |
+| 10 | Dot matrix | 5x7 dot-matrix speed and gear with a dotted rev strip |
+| 11 | Dual pane | speed pane next to a vertical rev bar with gear and redline |
+
+![Digital styles](docs/preview-digital.png)
+
+Colour theme, size, opacity and position apply to all of them. The dial skins only affect style 0. The built-in blocky fallback overlay (smooth overlay off) draws the Sport arc for styles 4-11.
+
 ## Skins
-The Most Wanted dial has nine skins, selectable in the menu (**Dial skin 0-8**) and remembered in `speedo.ini`:
-`0` default (white face + red needle), `1-7` cyan-magenta, orange-red, green-yellow, blue-cyan, purple-pink, red, white
-(all embedded in the DLL - nothing to copy), and `8` **custom**: your own `speedo_face.png` and `speedo_needle.png`
-in `menyooStuff\plugins\`. The [`skins/`](skins) folder has full-size 1024px versions you can use as a starting point
-(copy and rename them to `speedo_face.png` / `speedo_needle.png`, then pick skin 8).
+The Most Wanted dial has fifty-nine skins (the table lists every one), selectable in the menu (**Dial skin 0-58**) and remembered in `speedo.ini`.
+All except `8` are embedded in the DLL - nothing to copy.
+
+| # | Skin | Look |
+|---|---|---|
+| 0 | Default | white face, red needle |
+| 1-7 | Colour themes | cyan-magenta, orange-red, green-yellow, blue-cyan, purple-pink, red, white |
+| 8 | **Custom** | your own `speedo_face.png` and `speedo_needle.png` in `menyooStuff\plugins\` |
+| 9 | Classic Cluster | black face, white figures, orange pointer - sports-car instrument cluster |
+| 10 | Retro Muscle | cream face, serif figures, chrome bezel, slim red pointer - 60s/70s gauge |
+| 11 | Carbon GT | carbon-fibre weave, red bezel, white pointer with red tip - supercar |
+| 12 | Neon Grid | violet grid with pink/cyan neon - synth-wave / cyberpunk |
+| 13 | Track Day | rev-strip blocks (green to red), yellow figures - sim-racing |
+| 14 | Rally | orange face, black bezel, white pointer - rally-game gauge |
+| 15 | Amber Dash | amber back-lit cluster, glowing orange pointer - street-racer |
+| 16 | Ice Blue | thin ice-blue hairlines, glowing white pointer - modern EV |
+| 17 | Brushed Steel | brushed-aluminium face, gunmetal bezel, black pointer - analogue gauge |
+| 18 | Sunset Drive | outrun sunset with perspective grid, cyan pointer - retro arcade racer |
+| 19 | Alpine Night | navy face, pale-blue figures, white pointer with red tip |
+| 20 | Italian Red | black face, red bezel and rings, yellow pointer |
+| 21 | Chrono White | white face, black figures, black pointer - chronograph look |
+| 22 | Gold Luxury | black face, gold bezel and figures, gold pointer |
+| 23 | Champagne | champagne face, brown serif figures, gold bezel |
+| 24 | Hex Carbon | honeycomb carbon, orange bezel, white pointer |
+| 25 | Chequered | black face with a chequered-flag edge, red pointer |
+| 26 | Racing Stripes | navy face with white racing stripes, red pointer |
+| 27 | Perforated | perforated-leather face, red bezel, red pointer |
+| 28 | Lime Hyper | black face, acid-lime figures and pointer, magenta redline |
+| 29 | Cyan Hyper | black face, cyan figures and glowing pointer |
+| 30 | Magenta Pulse | plum face with rings, hot-pink figures and pointer |
+| 31 | Emerald Lux | deep green face, gold bezel, cream figures |
+| 32 | Crimson Sport | dark red face, chrome bezel, white pointer, orange redline |
+| 33 | Stealth | near-black face, grey figures, thin red pointer |
+| 34 | Cobalt GT | blue gradient face, chrome bezel, orange pointer |
+| 35 | Orange Crush | orange-to-brown gradient, black bezel, white pointer |
+| 36 | Mint Retro | mint face, dark green serif figures, chrome bezel |
+| 37 | Desert Sand | sand face, brown figures, bronze bezel |
+| 38 | Military Olive | olive face, khaki mono figures, orange-tip pointer |
+| 39 | Blueprint | blueprint-blue face with white rings and mono figures |
+| 40 | Terminal Green | black face, green phosphor figures and rings |
+| 41 | Infra Red | black face, honeycomb, all-red figures and pointer |
+| 42 | Ice Chrome | pale steel face, navy figures, chrome bezel |
+| 43 | Copper | dark brown face, copper bezel, figures and pointer |
+| 44 | Pearl | pearl-white face, charcoal figures, rose pointer |
+| 45 | Midnight Purple | purple gradient, lavender figures, glowing pointer |
+| 46 | Sakura Drift | dark face with pink rings, pink figures and pointer |
+| 47 | Toxic | honeycomb, toxic-green figures, purple pointer |
+| 48 | Livery Blue | powder-blue face, navy figures, orange bezel and pointer |
+| 49 | British Green | racing-green face, cream serif figures, gold bezel |
+| 50 | Night Race | midnight-blue face with green-to-red rev strip |
+| 51 | Drift King | black face with red stripes, condensed white figures |
+| 52 | Drag Strip | black face, rev strip, red-tip pointer, redline ticks |
+| 53 | Gunmetal | brushed gunmetal face, white figures, orange pointer |
+| 54 | Titanium | brushed titanium face, navy figures, red-tip pointer |
+| 55 | Solar Flare | orange-to-maroon gradient, white pointer |
+| 56 | Aurora | deep blue to teal gradient, teal rings and figures |
+| 57 | Arcade | navy face with rev strip, yellow ticks, rainbow bezel |
+| 58 | Studio White | clean white face, thin black figures, orange pointer |
+
+**Skins 9-18**
+
+![Designer skins 9-18](docs/preview-skins.png)
+
+**Skins 19-58** (left to right, top to bottom, in table order)
+
+![Designer skins 19-58](docs/preview-skins-2.png)
+
+The designer skins are original designs *inspired by* the look of real dashboards and racing games; they do not copy any
+manufacturer's or game's artwork. The light-faced skins (10, 14, 17, 21, 23, 36, 37, 42, 44, 48, 54, 58) bake dark readout plates behind the gear and speed so the
+white digits stay readable. Colour theme still tints the hub ring and the gear letter. The [`skins/`](skins) folder has
+full-size 1024px versions of the designer skins (and the colour themes) you can use as a starting point: copy and rename a pair
+to `speedo_face.png` / `speedo_needle.png`, then pick skin 8.
 
 Make your own (see `skins/TEMPLATE_*_guide.png`):
 - **Face:** square PNG (1024x1024 recommended), the dial circle fills the image. The rev sweep starts at the bottom-left
@@ -169,7 +254,7 @@ Output: `target/release/speedo_menyoo.dll`. The Menyoo plugin SDK is fetched fro
 
 ## Credits and licence
 - Built on the plugin SDK of [menyoo-dx12](https://github.com/joeplenty/menyoo-dx12).
-- Rendering: [tiny-skia](https://github.com/RazrFalcon/tiny-skia), [fontdue](https://github.com/mooman219/fontdue). Baked skin numerals use Poppins Bold (SIL OFL).
+- Rendering: [tiny-skia](https://github.com/RazrFalcon/tiny-skia), [fontdue](https://github.com/mooman219/fontdue). Baked skin numerals use Poppins Bold, Anton, Archivo Black, Fira Sans, Cardo, Anonymous Pro and Liberation Serif Bold (all SIL OFL) and DejaVu Sans Condensed Bold (Bitstream Vera licence).
 - Styles are inspired by NFS Most Wanted and Forza Horizon; no assets from those games are used.
 - Not affiliated with Menyoo, Rockstar Games or Take-Two. For offline single-player use only.
 

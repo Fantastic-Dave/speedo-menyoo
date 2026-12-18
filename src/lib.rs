@@ -18,8 +18,8 @@ use std::time::Instant;
 use menyoo_plugin_sdk::PluginContext;
 
 const MAX_CMDS: u32 = 252;
-const STYLE_NAMES: [&str; 4] = ["Most Wanted dial", "Horizon digital", "Minimal bar", "Sport arc"];
-const SKIN_NAMES: [&str; 9] = ["Default (white/red)", "Cyan-Magenta", "Orange-Red", "Green-Yellow", "Blue-Cyan", "Purple-Pink", "Red", "White", "Custom files"];
+const STYLE_NAMES: [&str; 12] = ["Most Wanted dial", "Horizon digital", "Minimal bar", "Sport arc", "Ribbon", "Half arc", "Seven-segment", "Hyper LED", "PRND minimal", "Rev ring", "Dot matrix", "Dual pane"];
+const SKIN_NAMES: [&str; 59] = ["Default (white/red)", "Cyan-Magenta", "Orange-Red", "Green-Yellow", "Blue-Cyan", "Purple-Pink", "Red", "White", "Custom files", "Classic Cluster", "Retro Muscle", "Carbon GT", "Neon Grid", "Track Day", "Rally", "Amber Dash", "Ice Blue", "Brushed Steel", "Sunset Drive", "Alpine Night", "Italian Red", "Chrono White", "Gold Luxury", "Champagne", "Hex Carbon", "Chequered", "Racing Stripes", "Perforated", "Lime Hyper", "Cyan Hyper", "Magenta Pulse", "Emerald Lux", "Crimson Sport", "Stealth", "Cobalt GT", "Orange Crush", "Mint Retro", "Desert Sand", "Military Olive", "Blueprint", "Terminal Green", "Infra Red", "Ice Chrome", "Copper", "Pearl", "Midnight Purple", "Sakura Drift", "Toxic", "Livery Blue", "British Green", "Night Race", "Drift King", "Drag Strip", "Gunmetal", "Titanium", "Solar Flare", "Aurora", "Arcade", "Studio White"];
 const POS_NAMES: [&str; 3] = ["Bottom right", "Bottom centre", "Bottom left"];
 
 pub(crate) static SHOW: AtomicBool = AtomicBool::new(true);
@@ -172,12 +172,12 @@ fn load_ini() {
                 "boat_var" => BOAT_VAR.store(n.min(2), Relaxed),
                 "air_unit" => AIR_UNIT.store(n.min(2), Relaxed),
                 "airsea_ui" => AIRSEA_UI.store(n != 0, Relaxed),
-                "skin_id" => SKIN_ID.store(n.min(8), Relaxed),
+                "skin_id" => SKIN_ID.store(n.min(58), Relaxed),
                 "hide_ui" => HIDE_UI.store(n != 0, Relaxed),
                 "skin" => USE_SKIN.store(n != 0, Relaxed),
                 "win" => USE_WIN.store(n != 0, Relaxed),
                 "show" => SHOW.store(n != 0, Relaxed),
-                "style" => STYLE.store(n.min(3), Relaxed),
+                "style" => STYLE.store(n.min(11), Relaxed),
                 "mph" => MPH.store(n != 0, Relaxed),
                 "size" => SIZE.store(n.clamp(50, 160), Relaxed),
                 "pos" => POS.store(n.min(2), Relaxed),
@@ -927,14 +927,14 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
         },
     );
     menu.on_slider(
-        "Dial skin (0 default, 1-7 themes, 8 custom)",
-        "0 = white face + red needle, 1 Cyan-Magenta, 2 Orange-Red, 3 Green-Yellow, 4 Blue-Cyan, 5 Purple-Pink, 6 Red, 7 White, 8 = your speedo_face.png / speedo_needle.png. Remembered between sessions.",
+        "Dial skin (0-58)",
+        "0 = white face + red needle, 1 Cyan-Magenta, 2 Orange-Red, 3 Green-Yellow, 4 Blue-Cyan, 5 Purple-Pink, 6 Red, 7 White, 8 = your speedo_face.png / speedo_needle.png, 9 Classic Cluster, 10 Retro Muscle, 11 Carbon GT, 12 Neon Grid, 13 Track Day, 14 Rally, 15 Amber Dash, 16 Ice Blue, 17 Brushed Steel, 18 Sunset Drive, 19-58 more designer skins (see README). Remembered between sessions.",
         SKIN_ID.load(Relaxed) as f32,
         0.0,
-        8.0,
+        58.0,
         1.0,
         move |v| {
-            let i = (v.round() as u32).min(8);
+            let i = (v.round() as u32).min(58);
             SKIN_ID.store(i, Relaxed);
             ctx.log_info(&format!("speedo skin: {}", SKIN_NAMES[i as usize]));
             save_ini();
@@ -1058,14 +1058,14 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
         },
     );
     menu.on_slider(
-        "Road vehicle style (0 Most Wanted, 1 Horizon, 2 Minimal, 3 Sport)",
-        "0 = Most Wanted dial, 1 = Horizon digital, 2 = Minimal bar, 3 = Sport arc",
+        "Road vehicle style (0-11)",
+        "0 Most Wanted dial, 1 Horizon digital, 2 Minimal bar, 3 Sport arc, 4 Ribbon, 5 Half arc, 6 Seven-segment, 7 Hyper LED, 8 PRND minimal, 9 Rev ring, 10 Dot matrix, 11 Dual pane",
         STYLE.load(Relaxed) as f32,
         0.0,
-        3.0,
+        11.0,
         1.0,
         move |v| {
-            let s = (v.round() as u32).min(3);
+            let s = (v.round() as u32).min(11);
             STYLE.store(s, Relaxed);
             ctx.log_info(&format!("speedo style: {}", STYLE_NAMES[s as usize]));
             save_ini();
