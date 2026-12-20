@@ -77,7 +77,12 @@ struct State {
     cands: Vec<Cand>,
     key_since: Option<Instant>,
     was_hidden: bool,
+    /// Last UI-app probe and its result: the 14 names are checked at most every `APP_EVERY`, not every tick.
+    app_at: Option<Instant>,
+    app: bool,
 }
+
+const APP_EVERY: Duration = Duration::from_millis(100);
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
@@ -95,13 +100,16 @@ pub(crate) fn radio_open(running: Option<extern "system" fn(u32) -> u8>, in_vehi
         cands: CANDIDATES.iter().map(|&n| Cand { name: n, hash: joaat(n), since: None, logged: false }).collect(),
         key_since: None,
         was_hidden: false,
+        app_at: None,
+        app: false,
     });
     let now = Instant::now();
     let mut msg = None;
 
-    // 1. engine UI app probe
-    let mut app = false;
-    if let Some(f) = running {
+    // 1. engine UI app probe (throttled)
+    let due = st.app_at.is_none_or(|t| now.duration_since(t) >= APP_EVERY);
+    let mut app = if due { false } else { st.app };
+    if let Some(f) = running.filter(|_| due) {
         for c in st.cands.iter_mut() {
             if f(c.hash) != 0 {
                 let since = *c.since.get_or_insert(now);
@@ -121,6 +129,11 @@ pub(crate) fn radio_open(running: Option<extern "system" fn(u32) -> u8>, in_vehi
                 c.since = None;
             }
         }
+    }
+
+    if due {
+        st.app_at = Some(now);
+        st.app = app;
     }
 
     // 2. input (only meaningful in a vehicle with the game in front)

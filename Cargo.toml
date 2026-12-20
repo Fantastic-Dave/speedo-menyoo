@@ -15,6 +15,10 @@ path = "src/lib.rs"
 menyoo-plugin-sdk = { git = "https://github.com/joeplenty/menyoo-dx12", rev = "b84e4534638f5a5e1e813c727aaec887218ba54e" }
 tiny-skia = "0.11"
 fontdue = "0.9"
+# load only the ~200 glyphs the HUD can draw instead of the whole Windows font (fontdue keeps every glyph it
+# loads in memory: ~15-20 MB for a full font)
+subsetter = "0.2"
+ttf-parser = "0.25"
 # self-update (update.rs): the release JSON and the download's SHA-256
 serde_json = "1"
 sha2 = "0.10"

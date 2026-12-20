@@ -13,7 +13,7 @@ mod update;
 use std::f32::consts::PI;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use menyoo_plugin_sdk::PluginContext;
 
@@ -322,6 +322,40 @@ fn gear_mask(g: i32) -> u8 {
 // Uses the host's own verified engine probes: `g_is_game_paused` and the UI-app "is running" function
 // with the pause-menu / map / progress and phone / camera app hashes. Anything that can't be resolved
 // is skipped, so on failure the HUD simply stays visible.
+/// Offsets / functions from Menyoo's table, looked up once (each host lookup takes a lock and hashes the name, and
+/// these were asked for several times every game tick). A name the host doesn't know is asked again every few
+/// seconds, in case Menyoo loads its table after the plugin.
+fn rva(ctx: &PluginContext, key: &'static str) -> Option<u64> {
+    static CACHE: Mutex<Vec<(&'static str, Option<u64>, Instant)>> = Mutex::new(Vec::new());
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(e) = c.iter_mut().find(|e| e.0 == key) {
+        if e.1.is_some() || e.2.elapsed() < Duration::from_secs(5) {
+            return e.1;
+        }
+        e.1 = ctx.lookup_rva(key);
+        e.2 = Instant::now();
+        return e.1;
+    }
+    let v = ctx.lookup_rva(key);
+    c.push((key, v, Instant::now()));
+    v
+}
+
+/// The last engine-state read, re-read at most this often (it changes when the player turns the key).
+const ENGINE_EVERY: Duration = Duration::from_millis(250);
+static ENGINE_READ: Mutex<Option<(u64, Instant, Option<bool>)>> = Mutex::new(None);
+fn engine_running_cached(ctx: &PluginContext, veh: u64) -> Option<bool> {
+    let mut g = ENGINE_READ.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((v, t, r)) = *g {
+        if v == veh && t.elapsed() < ENGINE_EVERY {
+            return r;
+        }
+    }
+    let r = engine_running(ctx, veh);
+    *g = Some((veh, Instant::now(), r));
+    r
+}
+
 struct UiProbe {
     base: u64,
     running_fn: u64,
@@ -385,13 +419,13 @@ fn engine_running(ctx: &PluginContext, veh: u64) -> Option<bool> {
     if base == 0 || veh < 0x10000 {
         return None;
     }
-    let eid_off = ctx.lookup_rva("ped_entity_id").unwrap_or(0x9c);
+    let eid_off = rva(ctx, "ped_entity_id").unwrap_or(0x9c);
     let ent_id = ctx.safe_read::<u32>(veh + eid_off)?;
     if ent_id == 0 {
         return None;
     }
     for key in ["get_veh_lights_comp", "fn_get_veh_lights_comp", "get_veh_engine_comp", "fn_get_veh_engine_comp"] {
-        let Some(rva) = ctx.lookup_rva(key).filter(|&r| r != 0) else { continue };
+        let Some(rva) = rva(ctx, key).filter(|&r| r != 0) else { continue };
         let f: extern "system" fn(u32) -> u64 = unsafe { std::mem::transmute((base + rva) as usize) };
         let comp = f(ent_id);
         if comp <= 0x10000 {
@@ -407,8 +441,8 @@ fn engine_running(ctx: &PluginContext, veh: u64) -> Option<bool> {
 // ---------- vehicle data ----------
 fn read_real_gear(ctx: &PluginContext, veh: u64) -> Option<(f32, i32)> {
     let base = ctx.game_base();
-    let fn_rva = ctx.lookup_rva("get_veh_transmission_comp").or_else(|| ctx.lookup_rva("fn_get_veh_transmission_comp"))?;
-    let eid_off = ctx.lookup_rva("ped_entity_id").unwrap_or(0x9c);
+    let fn_rva = rva(ctx, "get_veh_transmission_comp").or_else(|| rva(ctx, "fn_get_veh_transmission_comp"))?;
+    let eid_off = rva(ctx, "ped_entity_id").unwrap_or(0x9c);
     if base == 0 {
         return None;
     }
@@ -449,7 +483,7 @@ fn simulate(frac: f32) -> (f32, i32) {
 /// Reads `CVehicleModelInfo` vehicle type (0 car, 1 plane, 2 quad, 5 heli, 6 blimp, 7 bike, 8 bicycle,
 /// 9 boat, 10 canoe, 11 rowing boat, 15 submarine) the same way Menyoo does.
 fn vehicle_kind(ctx: &PluginContext, veh: u64) -> (u8, i32) {
-    let off = ctx.lookup_rva("model_info_veh_type").filter(|&o| o < 0x1000).unwrap_or(0x1dc);
+    let off = rva(ctx, "model_info_veh_type").filter(|&o| o < 0x1000).unwrap_or(0x1dc);
     let Some(mi) = ctx.safe_read::<u64>(veh + 0x20) else { return (0, -1) };
     if mi < 0x10000 {
         return (0, -1);
@@ -467,9 +501,9 @@ fn vehicle_kind(ctx: &PluginContext, veh: u64) -> (u8, i32) {
 /// (heading, pitch, roll) in degrees from the vehicle's world matrix (right/forward/up vectors,
 /// same offsets Menyoo uses). Returns None if the matrix looks invalid.
 fn read_attitude(ctx: &PluginContext, veh: u64) -> Option<(f32, f32, f32)> {
-    let ro = ctx.lookup_rva("ped_right_vec").filter(|&o| o < 0x400).unwrap_or(0x40);
-    let fo = ctx.lookup_rva("ped_forward_vec").filter(|&o| o < 0x400).unwrap_or(0x50);
-    let uo = ctx.lookup_rva("ped_up_vec").filter(|&o| o < 0x400).unwrap_or(0x60);
+    let ro = rva(ctx, "ped_right_vec").filter(|&o| o < 0x400).unwrap_or(0x40);
+    let fo = rva(ctx, "ped_forward_vec").filter(|&o| o < 0x400).unwrap_or(0x50);
+    let uo = rva(ctx, "ped_up_vec").filter(|&o| o < 0x400).unwrap_or(0x60);
     let r = ctx.safe_read::<[f32; 3]>(veh + ro)?;
     let f = ctx.safe_read::<[f32; 3]>(veh + fo)?;
     let u = ctx.safe_read::<[f32; 3]>(veh + uo)?;
@@ -526,6 +560,17 @@ fn air_max(kind: u8, top: f32) -> f32 {
 
 fn update(ctx: PluginContext) {
     let in_veh = ctx.current_vehicle();
+    if in_veh.is_none() && ONLY_VEH.load(Relaxed) {
+        // on foot: nothing is shown, so none of the pause / phone / radio / engine checks are needed
+        UI_BLOCKED.store(false, Relaxed);
+        let mut st = ST.lock().unwrap_or_else(|e| e.into_inner());
+        st.veh = 0;
+        st.active = false;
+        st.last_pos = None;
+        st.last_t = None;
+        st.speed = 0.0;
+        return;
+    }
     let mut blocked = HIDE_UI.load(Relaxed) && ui_blocked(&ctx);
     if !blocked && radio::HIDE_RADIO.load(Relaxed) {
         if !HIDE_UI.load(Relaxed) {
@@ -538,7 +583,7 @@ fn update(ctx: PluginContext) {
         blocked = radio;
     }
     if let Some(v) = in_veh {
-        let eng = engine_running(&ctx, v);
+        let eng = engine_running_cached(&ctx, v);
         ENGINE_STATE.store(match eng { None => 0, Some(true) => 1, Some(false) => 2 }, Relaxed);
         if !blocked && HIDE_ENGINE_OFF.load(Relaxed) && eng == Some(false) {
             blocked = true;

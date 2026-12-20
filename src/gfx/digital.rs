@@ -31,7 +31,7 @@ fn gear_idx(g: i32) -> usize {
 }
 
 impl Gfx {
-    pub(super) fn digital(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    pub(super) fn digital(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         match p.style {
             4 => self.dg_ribbon(pm, tf, p, s),
             5 => self.dg_halfarc(pm, tf, p, s),
@@ -45,13 +45,18 @@ impl Gfx {
     }
 
     // 4: panoramic ribbon - thin full-width rev ribbon, gear left, speed centre
-    fn dg_ribbon(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn dg_ribbon(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let (x, y, w, h) = (0.0, 168.0, BASE_W, 108.0);
         let rv = p.rev.clamp(0.0, 1.0);
+        let key = self.layer_key(pm, p, s, 4);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            bg_panel(&mut cv, x, y, w, h, 20.0, p.bg);
+            if !hit {
+                bg_panel(&mut cv, x, y, w, h, 20.0, p.bg);
+                self.layer_save(cv.pm, key);
+            }
             let n = 60;
             let (bx, bw) = (22.0, w - 44.0);
             for i in 0..n {
@@ -73,25 +78,30 @@ impl Gfx {
     }
 
     // 5: half arc - speed arc over the top, big number inside
-    fn dg_halfarc(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn dg_halfarc(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let (cx, cy, r) = (BASE_W * 0.5, 192.0, 140.0);
         let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
+        let key = self.layer_key(pm, p, s, 5);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            let mut pb = PathBuilder::new();
-            pb.move_to(cx - r - 14.0, cy + 70.0);
-            pb.line_to(cx - r - 14.0, cy);
-            for i in 0..=60 {
-                let a = PI + PI * i as f32 / 60.0;
-                pb.line_to(cx + a.cos() * (r + 14.0), cy + a.sin() * (r + 14.0));
+            if !hit {
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx - r - 14.0, cy + 70.0);
+                pb.line_to(cx - r - 14.0, cy);
+                for i in 0..=60 {
+                    let a = PI + PI * i as f32 / 60.0;
+                    pb.line_to(cx + a.cos() * (r + 14.0), cy + a.sin() * (r + 14.0));
+                }
+                pb.line_to(cx + r + 14.0, cy + 70.0);
+                pb.close();
+                let path = pb.finish();
+                cv.fill(&path, &lin(0.0, cy - r, 0.0, cy + 70.0, vec![(0.0, color((6, 8, 12), 0.35 + 0.5 * p.bg)), (1.0, color((14, 18, 26), 0.55 + 0.45 * p.bg))]));
+                let track = arc(cx, cy, r - 12.0, PI, 2.0 * PI);
+                cv.stroke(&track, &solid(WHITE, 0.10), 12.0, true);
+                self.layer_save(cv.pm, key);
             }
-            pb.line_to(cx + r + 14.0, cy + 70.0);
-            pb.close();
-            let path = pb.finish();
-            cv.fill(&path, &lin(0.0, cy - r, 0.0, cy + 70.0, vec![(0.0, color((6, 8, 12), 0.35 + 0.5 * p.bg)), (1.0, color((14, 18, 26), 0.55 + 0.45 * p.bg))]));
-            let track = arc(cx, cy, r - 12.0, PI, 2.0 * PI);
-            cv.stroke(&track, &solid(WHITE, 0.10), 12.0, true);
             if fr > 0.005 {
                 let fill = arc(cx, cy, r - 12.0, PI, PI + PI * fr);
                 cv.stroke(&fill, &lin(cx - r, 0.0, cx + r, 0.0, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]), 12.0, true);
@@ -109,7 +119,7 @@ impl Gfx {
         }
     }
 
-    fn seg_digit(&mut self, pm: &mut Pixmap, tf: Transform, x: f32, y: f32, w: f32, h: f32, t: f32, d: Option<usize>, col: Rgb) {
+    fn seg_digit(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, x: f32, y: f32, w: f32, h: f32, t: f32, d: Option<usize>, col: Rgb) {
         let g = t * 0.85;
         let ym = y + h * 0.5;
         let sl = |px: f32, py: f32| (px + (y + h - py) * 0.10, py);
@@ -141,13 +151,18 @@ impl Gfx {
     }
 
     // 6: seven-segment LCD with ghost segments
-    fn dg_sevenseg(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn dg_sevenseg(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let (x, y, w, h) = (0.0, 100.0, BASE_W, 176.0);
         let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
+        let key = self.layer_key(pm, p, s, 6);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            bg_panel(&mut cv, x, y, w, h, 18.0, p.bg);
+            if !hit {
+                bg_panel(&mut cv, x, y, w, h, 18.0, p.bg);
+                self.layer_save(cv.pm, key);
+            }
             let (bx, by, bw) = (22.0, y + h - 26.0, w - 44.0);
             for i in 0..24 {
                 let t = i as f32 / 24.0;
@@ -178,13 +193,23 @@ impl Gfx {
     }
 
     // 7: hyper LED - shift-light dots, big gear box, huge speed
-    fn dg_led(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn dg_led(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, _c1) = p.accent;
         let (x, y, w, h) = (0.0, 96.0, BASE_W, 180.0);
         let rv = p.rev.clamp(0.0, 1.0);
+        let key = self.layer_key(pm, p, s, 7);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            bg_panel(&mut cv, x, y, w, h, 20.0, p.bg);
+            if !hit {
+                bg_panel(&mut cv, x, y, w, h, 20.0, p.bg);
+                if p.gear != i32::MIN {
+                    let gb = rrect(22.0, y + 58.0, 74.0, 96.0, 14.0);
+                    cv.fill(&gb, &solid((0, 0, 0), 0.4));
+                    cv.stroke(&gb, &solid(c0, 0.9), 2.0, false);
+                }
+                self.layer_save(cv.pm, key);
+            }
             let n = 15;
             for i in 0..n {
                 let t = i as f32 / (n - 1) as f32;
@@ -197,11 +222,6 @@ impl Gfx {
                 }
                 cv.circle(xx, yy, 6.5, &solid(if lit { col } else { WHITE }, if lit { 1.0 } else { 0.10 }));
             }
-            if p.gear != i32::MIN {
-                let gb = rrect(22.0, y + 58.0, 74.0, 96.0, 14.0);
-                cv.fill(&gb, &solid((0, 0, 0), 0.4));
-                cv.stroke(&gb, &solid(c0, 0.9), 2.0, false);
-            }
         }
         let v = format!("{}", p.speed.round().max(0.0) as u32);
         self.tx(pm, s, &v, w - 20.0, y + 134.0, 100.0, WHITE, 1.0, 0.14, 2, true);
@@ -212,16 +232,21 @@ impl Gfx {
     }
 
     // 8: floating speed + PRND strip (EV minimal)
-    fn dg_prnd(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn dg_prnd(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let (x, y, w, h) = (30.0, 90.0, BASE_W - 60.0, 186.0);
         let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
+        let key = self.layer_key(pm, p, s, 8);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            let panel = rrect(x, y, w, h, 40.0);
-            cv.fill(&panel, &lin(0.0, y, 0.0, y + h, vec![(0.0, color((10, 12, 18), 0.25 + 0.5 * p.bg)), (1.0, color((10, 12, 18), 0.55 + 0.4 * p.bg))]));
             let (bx, bw, by) = (x + 40.0, w - 80.0, y + h - 34.0);
-            cv.line(bx, by, bx + bw, by, &solid(WHITE, 0.14), 3.0);
+            if !hit {
+                let panel = rrect(x, y, w, h, 40.0);
+                cv.fill(&panel, &lin(0.0, y, 0.0, y + h, vec![(0.0, color((10, 12, 18), 0.25 + 0.5 * p.bg)), (1.0, color((10, 12, 18), 0.55 + 0.4 * p.bg))]));
+                cv.line(bx, by, bx + bw, by, &solid(WHITE, 0.14), 3.0);
+                self.layer_save(cv.pm, key);
+            }
             if fr > 0.005 {
                 cv.line(bx, by, bx + bw * fr, by, &lin(bx, 0.0, bx + bw, 0.0, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]), 3.0);
             }
@@ -238,22 +263,27 @@ impl Gfx {
     }
 
     // 9: full rev ring with giant speed inside
-    fn dg_ring(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn dg_ring(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let (cx, cy, r) = (BASE_W * 0.5, BASE_H * 0.5, 128.0);
         let rv = p.rev.clamp(0.0, 1.0);
         let (a0, sweep) = (0.75 * PI, 1.5 * PI);
+        let key = self.layer_key(pm, p, s, 9);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            cv.circle(cx, cy, r + 6.0, &solid((0, 0, 0), 0.25 + 0.3 * p.bg));
-            let mut face = Paint::default();
-            face.anti_alias = true;
-            if let Some(sh) = RadialGradient::new(pt(cx, cy), pt(cx, cy), r, vec![GradientStop::new(0.0, color((20, 24, 34), 0.5 + 0.5 * p.bg)), GradientStop::new(1.0, color((4, 5, 8), 0.7 + 0.3 * p.bg))], SpreadMode::Pad, Transform::identity()) {
-                face.shader = sh;
+            if !hit {
+                cv.circle(cx, cy, r + 6.0, &solid((0, 0, 0), 0.25 + 0.3 * p.bg));
+                let mut face = Paint::default();
+                face.anti_alias = true;
+                if let Some(sh) = RadialGradient::new(pt(cx, cy), pt(cx, cy), r, vec![GradientStop::new(0.0, color((20, 24, 34), 0.5 + 0.5 * p.bg)), GradientStop::new(1.0, color((4, 5, 8), 0.7 + 0.3 * p.bg))], SpreadMode::Pad, Transform::identity()) {
+                    face.shader = sh;
+                }
+                cv.circle(cx, cy, r, &face);
+                let track = arc(cx, cy, r - 12.0, a0, a0 + sweep);
+                cv.stroke(&track, &solid(WHITE, 0.09), 14.0, true);
+                self.layer_save(cv.pm, key);
             }
-            cv.circle(cx, cy, r, &face);
-            let track = arc(cx, cy, r - 12.0, a0, a0 + sweep);
-            cv.stroke(&track, &solid(WHITE, 0.09), 14.0, true);
             if rv > 0.004 {
                 let fill = arc(cx, cy, r - 12.0, a0, a0 + sweep * rv);
                 cv.stroke(&fill, &lin(cx - r, 0.0, cx + r, 0.0, vec![(0.0, color(c0, 1.0)), (0.8, color(c1, 1.0)), (0.85, color(RED, 1.0)), (1.0, color(RED, 1.0))]), 14.0, true);
@@ -273,7 +303,7 @@ impl Gfx {
         }
     }
 
-    fn dot_glyph(&mut self, pm: &mut Pixmap, tf: Transform, x: f32, y: f32, pitch: f32, idx: usize, col: Rgb) {
+    fn dot_glyph(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, x: f32, y: f32, pitch: f32, idx: usize, col: Rgb) {
         let mut cv = Cv { pm, tf };
         let rows = DOT5X7[idx.min(13)];
         for (ry, row) in rows.iter().enumerate() {
@@ -291,13 +321,18 @@ impl Gfx {
     }
 
     // 10: dot-matrix display
-    fn dg_pixel(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn dg_pixel(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let (x, y, w, h) = (0.0, 112.0, BASE_W, 164.0);
         let rv = p.rev.clamp(0.0, 1.0);
+        let key = self.layer_key(pm, p, s, 10);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            bg_panel(&mut cv, x, y, w, h, 16.0, p.bg);
+            if !hit {
+                bg_panel(&mut cv, x, y, w, h, 16.0, p.bg);
+                self.layer_save(cv.pm, key);
+            }
             let n = 38;
             for i in 0..n {
                 let t = i as f32 / (n - 1) as f32;
@@ -324,17 +359,23 @@ impl Gfx {
     }
 
     // 11: dual pane - speed pane + vertical rev bar with gear
-    fn dg_dual(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn dg_dual(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let rv = p.rev.clamp(0.0, 1.0);
         let (y, h) = (60.0, 216.0);
+        let key = self.layer_key(pm, p, s, 11);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            bg_panel(&mut cv, 0.0, y, 232.0, h, 18.0, p.bg);
-            bg_panel(&mut cv, 244.0, y, 116.0, h, 18.0, p.bg);
             let (bx, by, bw, bh) = (278.0, y + 62.0, 22.0, h - 84.0);
-            if let Some(r) = rrect(bx, by, bw, bh, 6.0) {
-                cv.fill(&Some(r), &solid(WHITE, 0.10));
+            if !hit {
+                bg_panel(&mut cv, 0.0, y, 232.0, h, 18.0, p.bg);
+                bg_panel(&mut cv, 244.0, y, 116.0, h, 18.0, p.bg);
+                if let Some(r) = rrect(bx, by, bw, bh, 6.0) {
+                    cv.fill(&Some(r), &solid(WHITE, 0.10));
+                }
+                cv.line(0.0 + 20.0, y + h - 42.0, 212.0, y + h - 42.0, &solid(WHITE, 0.12), 1.0);
+                self.layer_save(cv.pm, key);
             }
             let fh = bh * rv;
             if fh > 1.0 {
@@ -346,7 +387,6 @@ impl Gfx {
             }
             let ry = by + bh * (1.0 - 0.82);
             cv.line(bx - 8.0, ry, bx + bw + 8.0, ry, &solid(RED, 0.9), 2.0);
-            cv.line(0.0 + 20.0, y + h - 42.0, 212.0, y + h - 42.0, &solid(WHITE, 0.12), 1.0);
         }
         let v = format!("{}", p.speed.round().max(0.0) as u32);
         self.tx(pm, s, &v, 212.0, y + 118.0, 100.0, WHITE, 1.0, 0.14, 2, true);

@@ -344,7 +344,7 @@ impl Gfx {
         let mut mask = Mask::new(px, px).unwrap();
         mask.fill_path(&PathBuilder::from_circle(cx, cy, fr - 0.5).unwrap(), FillRule::Winding, true, tf);
         {
-            let mut cv = Cv { pm: &mut pm, tf };
+            let mut cv = Cv { pm: &mut pm.as_mut(), tf };
             // soft drop shadow so the cluster separates from the game picture
             cv.circle(cx, cy, r - 0.5, &lin(0.0, 0.0, 0.0, 280.0, bz));
             let edge = arc(cx, cy, r - 1.0, 0.0, 2.0 * PI);
@@ -405,7 +405,7 @@ impl Gfx {
             Face::Neon => {
                 let p = rad(cx, cy - 10.0, fr * 1.1, &[(0.0, color((46, 14, 78), 1.0)), (0.6, color((18, 8, 40), 1.0)), (1.0, color((6, 3, 16), 1.0))]);
                 pm.fill_path(&PathBuilder::from_circle(cx, cy, fr).unwrap(), &p, FillRule::Winding, tf, None);
-                let mut cv = Cv { pm: &mut pm, tf };
+                let mut cv = Cv { pm: &mut pm.as_mut(), tf };
                 let mut g = 20.0;
                 while g < 280.0 {
                     cv.line(g, 0.0, g, 280.0, &solid((0, 220, 255), 0.07), 0.8);
@@ -442,7 +442,7 @@ impl Gfx {
                 if let Some(g) = rrect(0.0, hy, 280.0, 120.0, 0.0) {
                     pm.fill_path(&g, &solid((10, 3, 24), 1.0), FillRule::Winding, tf, Some(&mask));
                 }
-                let mut cv = Cv { pm: &mut pm, tf };
+                let mut cv = Cv { pm: &mut pm.as_mut(), tf };
                 for i in -8..=8 {
                     let x2 = cx + i as f32 * 42.0;
                     cv.line(cx + i as f32 * 4.0, hy, x2, 290.0, &solid((255, 60, 190), 0.30), 0.9);
@@ -535,7 +535,7 @@ impl Gfx {
         }
         // readout plates behind gear and speed for light faces
         if sp.plates {
-            let mut cv = Cv { pm: &mut pm, tf };
+            let mut cv = Cv { pm: &mut pm.as_mut(), tf };
             let pl = solid((8, 9, 12), 0.88);
             let (gp, sp2) = (rrect(cx - 24.0, cy - 77.0, 48.0, 42.0, 9.0), rrect(cx - 52.0, cy + 28.0, 104.0, 82.0, 12.0));
             cv.fill(&gp, &pl);
@@ -544,7 +544,7 @@ impl Gfx {
             cv.stroke(&gp, &solid(WHITE, 0.12), 1.0, false);
         }
         {
-            let mut cv = Cv { pm: &mut pm, tf };
+            let mut cv = Cv { pm: &mut pm.as_mut(), tf };
             if let Some((c, a)) = sp.ring {
                 let ring = arc(cx, cy, fr * 0.97, 0.0, 2.0 * PI);
                 cv.stroke(&ring, &solid(c, a), 1.4, false);
@@ -587,7 +587,7 @@ impl Gfx {
             let a = a0 + sweep * t;
             let red = sp.red_style != Red::None && t > sp.red_from + 0.001;
             let (x, y) = ((cx + a.cos() * fr * sp.num_r) * k, (cy + a.sin() * fr * sp.num_r + sp.num_size * 0.36) * k);
-            self.text(&mut pm, &i.to_string(), x, y, sp.num_size * k, if red { sp.red } else { sp.num }, 0.95, 0.0, 1, false);
+            self.text(&mut pm.as_mut(), &i.to_string(), x, y, sp.num_size * k, if red { sp.red } else { sp.num }, 0.95, 0.0, 1, false);
         }
         pm
     }
@@ -620,7 +620,7 @@ fn skin_needle(n: &Needle, px: u32) -> Pixmap {
         pb.close();
         pb.finish()
     };
-    let mut cv = Cv { pm: &mut pm, tf };
+    let mut cv = Cv { pm: &mut pm.as_mut(), tf };
     if n.glow > 0.0 {
         cv.line(cx, cy + 6.0, cx, cy - l, &solid(n.col, n.glow), 13.0);
         cv.line(cx, cy + 6.0, cx, cy - l, &solid(n.col, n.glow * 0.6), 7.0);

@@ -18,6 +18,48 @@ use crate::gfx::{Gfx, Params};
 /// tick rate; the HUD just samples it). 30 Hz is smooth enough for gauges and costs about a quarter
 /// of the CPU of the old ~125 Hz loop.
 const OVERLAY_HZ: u64 = 30;
+/// While nothing is shown the thread only checks this often whether it should be.
+const HIDDEN_HZ: u64 = 10;
+/// Hidden this long: the drawing buffers and caches are freed (rebuilt when the HUD comes back).
+const TRIM_AFTER: Duration = Duration::from_secs(10);
+
+/// Everything a frame's pixels depend on, rounded to below what can be seen, so a frame that would look the
+/// same as the last one is neither drawn nor handed to Windows (a parked car or steady cruise costs almost nothing).
+fn frame_key(p: &Params, s: f32, w: i32, h: i32, wx: i32, wy: i32, skin: u32) -> [i64; 24] {
+    let q = |v: f32, step: f32| (v / step).round() as i64;
+    let ptr = |t: &'static str| t.as_ptr() as i64;
+    [
+        p.style as i64,
+        q(p.speed, 0.1),
+        q(p.gmax, 1.0),
+        q(p.rev, 0.002),
+        p.gear as i64,
+        ptr(p.unit),
+        ((p.accent.0 .0 as i64) << 40) | ((p.accent.0 .1 as i64) << 32) | ((p.accent.0 .2 as i64) << 24) | ((p.accent.1 .0 as i64) << 16) | ((p.accent.1 .1 as i64) << 8) | p.accent.1 .2 as i64,
+        q(p.bg, 0.01),
+        p.skin as i64,
+        p.kind as i64,
+        q(p.alt, 0.5),
+        ptr(p.alt_unit),
+        q(p.vs, 0.1),
+        q(p.vs_full, 1.0),
+        ptr(p.vs_unit),
+        q(p.heading, 0.2),
+        q(p.pitch, 0.1),
+        q(p.roll, 0.1),
+        p.att as i64,
+        p.variant as i64,
+        s.to_bits() as i64,
+        ((w as i64) << 32) | h as i64,
+        ((wx as i64) << 32) | (wy as i64 & 0xFFFF_FFFF),
+        skin as i64,
+    ]
+}
+
+/// Whether the current settings draw the PNG dial skin (only then is a skin decoded and kept in memory).
+fn skin_needed(kind: u8) -> bool {
+    kind == 0 && crate::STYLE.load(Relaxed) == 0 && crate::USE_SKIN.load(Relaxed)
+}
 
 pub struct Handle {
     stop: Arc<AtomicBool>,
@@ -327,14 +369,20 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
         let font = load_font();
         crate::FONT_OK.store(font.is_some(), Relaxed);
         let mut gfx = Gfx::new(font);
+        // u32::MAX = nothing loaded yet, NO_SKIN = skin images released (not needed by the current style)
+        const NO_SKIN: u32 = u32::MAX - 1;
         let mut skin_loaded: u32 = u32::MAX;
         let mut dib: Option<Dib> = None;
         let mut game: HWND = null_mut();
         let mut visible = false;
         let mut last_top = Instant::now();
-        let mut pm: Option<tiny_skia::Pixmap> = None;
+        let mut last_key: Option<[i64; 24]> = None;
+        let mut hidden_since: Option<Instant> = None;
+        let mut trimmed = false;
         let frame_dt = Duration::from_micros(1_000_000 / OVERLAY_HZ);
+        let hidden_dt = Duration::from_micros(1_000_000 / HIDDEN_HZ);
         let mut next_frame = Instant::now();
+        let mut shown_last = true;
 
         while !stop.load(Relaxed) {
             let mut msg = std::mem::zeroed::<MSG>();
@@ -347,26 +395,35 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
             if now < next_frame {
                 std::thread::sleep(next_frame - now);
             }
-            next_frame = (next_frame + frame_dt).max(Instant::now());
+            next_frame = (next_frame + if shown_last { frame_dt } else { hidden_dt }).max(Instant::now());
+            shown_last = false;
 
-            let want_skin = crate::SKIN_ID.load(Relaxed);
-            if want_skin != skin_loaded {
-                skin_loaded = want_skin;
-                let (f, n) = load_skin(want_skin);
-                gfx.face = f;
-                gfx.needle = n;
-            }
             let mut snap = crate::SNAP.lock().ok().and_then(|g| *g);
             // if the game stops ticking plugins (e.g. paused) the snapshot goes stale -> hide
             if crate::HIDE_UI.load(Relaxed) && snap.is_some_and(|s| s.t.elapsed() > Duration::from_millis(400)) {
                 snap = None;
             }
             let want = crate::SHOW.load(Relaxed) && crate::USE_WIN.load(Relaxed) && snap.is_some();
-            if !want {
-                if visible {
+            // hidden for a while: give the buffers and caches back (they're rebuilt when the HUD returns)
+            let mut hide = |visible: &mut bool, last_key: &mut Option<[i64; 24]>| {
+                if *visible {
                     ShowWindow(hwnd, SW_HIDE);
-                    visible = false;
+                    *visible = false;
                 }
+                *last_key = None;
+                let since = *hidden_since.get_or_insert_with(Instant::now);
+                if !trimmed && since.elapsed() >= TRIM_AFTER {
+                    trimmed = true;
+                    if let Some(mut d) = dib.take() {
+                        d.free();
+                    }
+                    gfx.trim();
+                    gfx.set_skin(None, None);
+                    skin_loaded = u32::MAX;
+                }
+            };
+            if !want {
+                hide(&mut visible, &mut last_key);
                 continue;
             }
             let snap = snap.unwrap();
@@ -377,16 +434,25 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
                 game = f.best;
             }
             if game.is_null() {
+                hide(&mut visible, &mut last_key);
                 continue;
             }
             // only draw while the game is the active window
             let fg = GetForegroundWindow();
             if fg != game && fg != hwnd {
-                if visible {
-                    ShowWindow(hwnd, SW_HIDE);
-                    visible = false;
-                }
+                hide(&mut visible, &mut last_key);
                 continue;
+            }
+            hidden_since = None;
+            trimmed = false;
+            shown_last = true;
+            // the PNG skin is only decoded (and kept) while the dial style uses it
+            let want_skin = if skin_needed(snap.kind) { crate::SKIN_ID.load(Relaxed) } else { NO_SKIN };
+            if want_skin != skin_loaded {
+                skin_loaded = want_skin;
+                let (f, n) = if want_skin == NO_SKIN { (None, None) } else { load_skin(want_skin) };
+                gfx.set_skin(f, n);
+                last_key = None;
             }
             let mut rc = std::mem::zeroed::<RECT>();
             GetClientRect(game, &mut rc);
@@ -417,9 +483,9 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
                     d.free();
                 }
                 dib = Dib::new(w, h);
-                pm = tiny_skia::Pixmap::new(w as u32, h as u32);
+                last_key = None;
             }
-            let (Some(d), Some(pmv)) = (dib.as_ref(), pm.as_mut()) else { continue };
+            let Some(d) = dib.as_ref() else { continue };
 
             let params = Params {
                 style: crate::STYLE.load(Relaxed),
@@ -443,15 +509,24 @@ unsafe fn run(stop: Arc<AtomicBool>, ok: Arc<AtomicBool>, ready: Arc<AtomicBool>
                 att: snap.att,
                 variant: snap.variant,
             };
-            gfx.render(pmv, &params, s);
-            // RGBA premultiplied -> BGRA premultiplied
-            let src = pmv.data();
-            let dst = std::slice::from_raw_parts_mut(d.bits, (w * h * 4) as usize);
-            for (o, i) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                o[0] = i[2];
-                o[1] = i[1];
-                o[2] = i[0];
-                o[3] = i[3];
+            let key = frame_key(&params, s, w, h, wx, wy, skin_loaded);
+            if visible && last_key == Some(key) {
+                // same picture as last frame: nothing to draw or present (only keep it on top)
+                if last_top.elapsed() > Duration::from_secs(1) {
+                    SetWindowPos(hwnd, HWND_TOPMOST, wx, wy, w, h, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE);
+                    last_top = Instant::now();
+                }
+                continue;
+            }
+            last_key = Some(key);
+            // draw straight into the window bitmap (RGBA premultiplied), then swap to the BGRA order GDI wants
+            let bytes = std::slice::from_raw_parts_mut(d.bits, (w * h * 4) as usize);
+            let Some(mut pmv) = tiny_skia::PixmapMut::from_bytes(bytes, w as u32, h as u32) else { continue };
+            gfx.render(&mut pmv, &params, s);
+            let px = std::slice::from_raw_parts_mut(d.bits as *mut u32, (w * h) as usize);
+            for v in px.iter_mut() {
+                let x = *v; // bytes R,G,B,A -> B,G,R,A (little endian: swap the low and third byte)
+                *v = (x & 0xFF00_FF00) | ((x >> 16) & 0xFF) | ((x & 0xFF) << 16);
             }
 
             if !visible || last_top.elapsed() > Duration::from_secs(1) {

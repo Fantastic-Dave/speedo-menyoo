@@ -44,7 +44,34 @@ pub struct Gfx {
     cache: HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>,
     pub face: Option<Pixmap>,
     pub needle: Option<Pixmap>,
+    /// The needle cropped to its visible pixels, with its offset in and size of the original image (drawing a
+    /// rotated pixmap costs per pixel of its whole rectangle, and a needle is a thin strip in a square image).
+    needle_crop: Option<(Pixmap, f32, f32, f32, f32)>,
+    /// Bumped by `set_skin`, so cached layers built from the old skin are rebuilt.
+    skin_gen: u32,
+    /// The dial style's static layer (face / rim / ticks / numbers), drawn once and copied in every frame.
+    stat: Option<(StatKey, Pixmap)>,
 }
+
+/// What the cached static layer depends on.
+#[derive(PartialEq, Clone, Copy)]
+struct StatKey {
+    /// which style / layout drew it
+    id: u32,
+    /// gear shown (some styles draw a gear box)
+    gear: bool,
+    w: u32,
+    h: u32,
+    s: u32,
+    accent: (Rgb, Rgb),
+    bg: u32,
+    skin: bool,
+    skin_gen: u32,
+}
+
+/// Glyph cache bound: a few sizes of the ~40 characters the HUD uses; cleared when it grows past this
+/// (e.g. after many HUD size changes) so it can't grow without limit.
+const GLYPH_CACHE_MAX: usize = 600;
 
 const RED: Rgb = (255, 52, 52);
 const WHITE: Rgb = (244, 246, 250);
@@ -185,11 +212,131 @@ fn needle(cv: &mut Cv, cx: f32, cy: f32, len: f32, ang: f32, col: Rgb) {
 }
 
 /// Drawing surface in logical units (scaled + padded onto the pixmap).
-struct Cv<'a> {
-    pm: &'a mut Pixmap,
+/// `pm` cut down to the rectangle of its non-transparent pixels: (crop, x, y, full width, full height).
+fn crop_to_alpha(pm: &Pixmap) -> Option<(Pixmap, f32, f32, f32, f32)> {
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    let d = pm.data();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for y in 0..h {
+        for x in 0..w {
+            if d[(y * w + x) * 4 + 3] != 0 {
+                x0 = x0.min(x);
+                x1 = x1.max(x + 1);
+                y0 = y0.min(y);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    if x0 >= x1 || y0 >= y1 {
+        return None; // fully transparent: nothing to draw
+    }
+    let mut c = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32)?;
+    let cw = x1 - x0;
+    for y in y0..y1 {
+        let src = &d[(y * w + x0) * 4..(y * w + x1) * 4];
+        c.data_mut()[(y - y0) * cw * 4..(y - y0 + 1) * cw * 4].copy_from_slice(src);
+    }
+    Some((c, x0 as f32, y0 as f32, w as f32, h as f32))
+}
+
+/// Every character the HUD draws: printable ASCII and the degree sign (heading readouts).
+pub fn hud_chars() -> impl Iterator<Item = char> {
+    (' '..='~').chain(['\u{b0}'])
+}
+
+/// The font cut down to `hud_chars()` (glyph outlines and metrics unchanged), as TrueType/OpenType bytes. None if
+/// the font can't be parsed or cut down; the caller then loads the whole font.
+pub fn subset_font(data: &[u8]) -> Option<Vec<u8>> {
+    let face = ttf_parser::Face::parse(data, 0).ok()?;
+    let mut remap = subsetter::GlyphRemapper::new();
+    remap.remap(0); // .notdef stays glyph 0
+    let mut orig: Vec<(char, u16)> = Vec::new();
+    for ch in hud_chars() {
+        if let Some(g) = face.glyph_index(ch) {
+            remap.remap(g.0);
+            orig.push((ch, g.0));
+        }
+    }
+    let sub = subsetter::subset(data, 0, &remap).ok()?;
+    let map: Vec<(u32, u16)> = orig.into_iter().filter_map(|(c, g)| remap.get(g).map(|n| (c as u32, n))).collect();
+    // the subsetter drops the character map (it writes fonts for PDFs); fontdue loads glyphs through it, so put one back
+    with_cmap(&sub, &map)
+}
+
+/// `font` with a format-12 Unicode `cmap` table for `map` (character, glyph) added.
+fn with_cmap(font: &[u8], map: &[(u32, u16)]) -> Option<Vec<u8>> {
+    let be16 = |o: usize| font.get(o..o + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let be32 = |o: usize| font.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let version = be32(0)?;
+    let n = be16(4)? as usize;
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::with_capacity(n + 1);
+    for i in 0..n {
+        let r = 12 + 16 * i;
+        let tag: [u8; 4] = font.get(r..r + 4)?.try_into().ok()?;
+        let (off, len) = (be32(r + 8)? as usize, be32(r + 12)? as usize);
+        if &tag != b"cmap" {
+            tables.push((tag, font.get(off..off + len)?.to_vec()));
+        }
+    }
+    let mut m: Vec<(u32, u16)> = map.to_vec();
+    m.sort_unstable();
+    m.dedup_by_key(|e| e.0);
+    let mut cmap = Vec::with_capacity(28 + 12 * m.len());
+    cmap.extend_from_slice(&0u16.to_be_bytes()); // version
+    cmap.extend_from_slice(&1u16.to_be_bytes()); // one encoding record
+    cmap.extend_from_slice(&3u16.to_be_bytes()); // Windows
+    cmap.extend_from_slice(&10u16.to_be_bytes()); // Unicode full repertoire
+    cmap.extend_from_slice(&12u32.to_be_bytes()); // subtable offset
+    let sub_len = 16 + 12 * m.len() as u32;
+    cmap.extend_from_slice(&12u16.to_be_bytes()); // format 12
+    cmap.extend_from_slice(&0u16.to_be_bytes());
+    cmap.extend_from_slice(&sub_len.to_be_bytes());
+    cmap.extend_from_slice(&0u32.to_be_bytes()); // language
+    cmap.extend_from_slice(&(m.len() as u32).to_be_bytes());
+    for (c, g) in &m {
+        cmap.extend_from_slice(&c.to_be_bytes());
+        cmap.extend_from_slice(&c.to_be_bytes());
+        cmap.extend_from_slice(&(*g as u32).to_be_bytes());
+    }
+    tables.push((*b"cmap", cmap));
+    tables.sort_by(|a, b| a.0.cmp(&b.0));
+    let nt = tables.len();
+    let (mut es, mut sr) = (0u16, 1usize);
+    while sr * 2 <= nt {
+        sr *= 2;
+        es += 1;
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&version.to_be_bytes());
+    out.extend_from_slice(&(nt as u16).to_be_bytes());
+    out.extend_from_slice(&((sr * 16) as u16).to_be_bytes());
+    out.extend_from_slice(&es.to_be_bytes());
+    out.extend_from_slice(&((nt * 16 - sr * 16) as u16).to_be_bytes());
+    let mut off = 12 + 16 * nt;
+    for (tag, data) in &tables {
+        let sum = data.chunks(4).fold(0u32, |a, c| {
+            let mut w = [0u8; 4];
+            w[..c.len()].copy_from_slice(c);
+            a.wrapping_add(u32::from_be_bytes(w))
+        });
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&sum.to_be_bytes());
+        out.extend_from_slice(&(off as u32).to_be_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        off += data.len().div_ceil(4) * 4;
+    }
+    for (_, data) in &tables {
+        out.extend_from_slice(data);
+        out.resize(out.len().div_ceil(4) * 4, 0);
+    }
+    Some(out)
+}
+
+struct Cv<'a, 'b> {
+    pm: &'a mut PixmapMut<'b>,
     tf: Transform,
 }
-impl Cv<'_> {
+impl Cv<'_, '_> {
     fn fill(&mut self, p: &Option<Path>, paint: &Paint) {
         if let Some(p) = p {
             self.pm.fill_path(p, paint, FillRule::Winding, self.tf, None);
@@ -215,8 +362,64 @@ impl Cv<'_> {
 
 impl Gfx {
     pub fn new(font_bytes: Option<Vec<u8>>) -> Self {
-        let font = font_bytes.and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        Self { font, cache: HashMap::new(), face: None, needle: None }
+        let font = font_bytes.and_then(|b| {
+            subset_font(&b)
+                .and_then(|sub| fontdue::Font::from_bytes(sub, fontdue::FontSettings::default()).ok())
+                .or_else(|| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())
+        });
+        Self { font, cache: HashMap::new(), face: None, needle: None, needle_crop: None, skin_gen: 0, stat: None }
+    }
+
+    pub fn set_skin(&mut self, face: Option<Pixmap>, needle: Option<Pixmap>) {
+        self.face = face;
+        self.needle_crop = needle.as_ref().and_then(crop_to_alpha);
+        self.needle = needle;
+        self.skin_gen = self.skin_gen.wrapping_add(1);
+        self.stat = None;
+    }
+
+    /// Key of the static layer of style / layout `id` for these settings.
+    fn layer_key(&self, pm: &PixmapMut<'_>, p: &Params, s: f32, id: u32) -> StatKey {
+        StatKey {
+            id,
+            gear: p.gear != i32::MIN,
+            w: pm.width(),
+            h: pm.height(),
+            s: s.to_bits(),
+            accent: p.accent,
+            bg: p.bg.to_bits(),
+            skin: p.skin && self.face.is_some(),
+            skin_gen: self.skin_gen,
+        }
+    }
+
+    /// Starts a frame: copies in the cached static layer for `key` (true), or clears `pm` (false: the caller draws
+    /// the static parts and then calls `layer_save`).
+    fn layer_load(&mut self, pm: &mut PixmapMut<'_>, key: &StatKey) -> bool {
+        match &self.stat {
+            Some((k, layer)) if k == key => {
+                pm.data_mut().copy_from_slice(layer.data());
+                true
+            }
+            _ => {
+                pm.fill(Color::TRANSPARENT);
+                false
+            }
+        }
+    }
+
+    /// Keeps what `pm` holds now (the static parts just drawn) as the layer for `key`.
+    fn layer_save(&mut self, pm: &PixmapMut<'_>, key: StatKey) {
+        let reuse = self.stat.take().map(|(_, l)| l).filter(|l| l.width() == key.w && l.height() == key.h);
+        let Some(mut layer) = reuse.or_else(|| Pixmap::new(key.w, key.h)) else { return };
+        layer.data_mut().copy_from_slice(pm.as_ref().data());
+        self.stat = Some((key, layer));
+    }
+
+    /// Frees everything that is rebuilt on demand (while the HUD is hidden for a while).
+    pub fn trim(&mut self) {
+        self.stat = None;
+        self.cache = HashMap::new();
     }
 
     pub fn canvas_size(s: f32) -> (u32, u32) {
@@ -225,6 +428,9 @@ impl Gfx {
 
     fn glyph(&mut self, ch: char, px: u32) -> Option<&(fontdue::Metrics, Vec<u8>)> {
         let font = self.font.as_ref()?;
+        if self.cache.len() >= GLYPH_CACHE_MAX && !self.cache.contains_key(&(ch, px)) {
+            self.cache.clear();
+        }
         Some(self.cache.entry((ch, px)).or_insert_with(|| font.rasterize(ch, px as f32)))
     }
 
@@ -246,7 +452,7 @@ impl Gfx {
 
     /// `x,y` in canvas pixels; y is the baseline. align: 0 left, 1 centre, 2 right.
     #[allow(clippy::too_many_arguments)]
-    fn text(&mut self, pm: &mut Pixmap, t: &str, x: f32, y: f32, px: f32, col: Rgb, a: f32, shear: f32, align: u8, tab: bool) {
+    fn text(&mut self, pm: &mut PixmapMut<'_>, t: &str, x: f32, y: f32, px: f32, col: Rgb, a: f32, shear: f32, align: u8, tab: bool) {
         if self.font.is_none() || t.is_empty() {
             return;
         }
@@ -259,9 +465,13 @@ impl Gfx {
         };
         let da = if tab { self.digit_adv(pxi) } else { 0.0 };
         let (w, h) = (pm.width() as i32, pm.height() as i32);
+        // make sure every glyph is cached first, so the loop below only borrows the cache
+        for ch in t.chars() {
+            let _ = self.glyph(ch, pxi);
+        }
         let data = pm.data_mut();
         for ch in t.chars() {
-            let Some((m, bmp)) = self.glyph(ch, pxi).map(|g| (g.0, g.1.clone())) else { continue };
+            let Some((m, bmp)) = self.cache.get(&(ch, pxi)).map(|g| (g.0, &g.1)) else { continue };
             let adv = if tab && ch.is_ascii_digit() { da } else { m.advance_width };
             let gx0 = pen + if tab && ch.is_ascii_digit() { (da - m.advance_width) * 0.5 } else { 0.0 } + m.xmin as f32;
             let gy0 = y - m.height as f32 - m.ymin as f32;
@@ -294,9 +504,12 @@ impl Gfx {
         }
     }
 
-    pub fn render(&mut self, pm: &mut Pixmap, p: &Params, s: f32) {
-        pm.fill(Color::TRANSPARENT);
+    pub fn render(&mut self, pm: &mut PixmapMut<'_>, p: &Params, s: f32) {
         let tf = Transform::from_scale(s, s).post_translate(PAD * s, PAD * s);
+        if !matches!(p.kind, 1..=3) && p.style.min(11) == 0 {
+            return self.dial(pm, tf, p, s);
+        }
+        // every layout starts with layer_load (its cached static layer, or a clear) or clears `pm` itself
         match (p.kind, p.style.min(11)) {
             (1, _) => match p.variant { 1 => self.plane_tapes(pm, tf, p, s), 2 => self.plane_hud(pm, tf, p, s), _ => self.plane(pm, tf, p, s) },
             (2, _) => match p.variant { 1 => self.heli_panel(pm, tf, p, s), 2 => self.heli_bars(pm, tf, p, s), _ => self.heli(pm, tf, p, s) },
@@ -309,7 +522,7 @@ impl Gfx {
         }
     }
 
-    fn tx(&mut self, pm: &mut Pixmap, s: f32, t: &str, x: f32, y: f32, size: f32, col: Rgb, a: f32, shear: f32, align: u8, tab: bool) {
+    fn tx(&mut self, pm: &mut PixmapMut<'_>, s: f32, t: &str, x: f32, y: f32, size: f32, col: Rgb, a: f32, shear: f32, align: u8, tab: bool) {
         // soft shadow then text (logical coords -> canvas px)
         let (px, py) = ((PAD + x) * s, (PAD + y) * s);
         self.text(pm, t, px + 2.0 * s, py + 2.0 * s, size * s, (0, 0, 0), a * 0.45, shear, align, tab);
@@ -333,7 +546,7 @@ impl Gfx {
         let (r, cx, cy) = (140.0, 140.0, 140.0);
         let (a0, sweep) = (0.75 * PI, 1.5 * PI);
         {
-            let mut cv = Cv { pm: &mut pm, tf };
+            let mut cv = Cv { pm: &mut pm.as_mut(), tf };
             let rim = lin(0.0, 0.0, 0.0, 280.0, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]);
             cv.circle(cx, cy, r, &rim);
             let mut face = Paint::default();
@@ -368,7 +581,7 @@ impl Gfx {
             let a = a0 + sweep * i as f32 / 9.0;
             let red = i as f32 / 9.0 > 0.78;
             let (x, y) = ((cx + a.cos() * r * 0.70) * k, (cy + a.sin() * r * 0.70 + 6.0) * k);
-            self.text(&mut pm, &i.to_string(), x, y, 16.0 * k, if red { RED } else { WHITE }, 0.9, 0.0, 1, false);
+            self.text(&mut pm.as_mut(), &i.to_string(), x, y, 16.0 * k, if red { RED } else { WHITE }, 0.9, 0.0, 1, false);
         }
         pm
     }
@@ -380,7 +593,7 @@ impl Gfx {
         let tf = Transform::from_scale(k, k);
         let (cx, cy, r) = (140.0, 140.0, 140.0);
         let ncol = accent.0;
-        let mut cv = Cv { pm: &mut pm, tf };
+        let mut cv = Cv { pm: &mut pm.as_mut(), tf };
         let mut pb = PathBuilder::new();
         pb.move_to(cx, cy - r * 0.90);
         pb.line_to(cx + 5.0, cy);
@@ -397,7 +610,7 @@ impl Gfx {
     // ---- shared pieces for the variants ----
     /// Horizontal heading tape drawn inside `x0..x1`, top at `y`, height `h`.
     #[allow(clippy::too_many_arguments)]
-    fn htape(&mut self, pm: &mut Pixmap, tf: Transform, s: f32, hd: f32, x0: f32, x1: f32, y: f32, h: f32, c0: Rgb) {
+    fn htape(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, s: f32, hd: f32, x0: f32, x1: f32, y: f32, h: f32, c0: Rgb) {
         let tc = (x0 + x1) * 0.5;
         let k = (x1 - x0 - 16.0) / 90.0;
         {
@@ -434,7 +647,7 @@ impl Gfx {
 
     /// Vertical value tape (airspeed / altitude). `left_edge` = ticks on the left edge of the strip.
     #[allow(clippy::too_many_arguments)]
-    fn vtape(&mut self, pm: &mut Pixmap, tf: Transform, s: f32, val: f32, step: f32, x: f32, y: f32, w: f32, h: f32, left_edge: bool, c0: Rgb, bg: f32) {
+    fn vtape(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, s: f32, val: f32, step: f32, x: f32, y: f32, w: f32, h: f32, left_edge: bool, c0: Rgb, bg: f32) {
         let ppu = h / (step * 8.0);
         let yc = y + h * 0.5;
         {
@@ -476,16 +689,21 @@ impl Gfx {
     }
 
     // ---------------- Plane variant 1: glass tapes ----------------
-    fn plane_tapes(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn plane_tapes(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let hd = p.heading.rem_euclid(360.0);
+        let key = self.layer_key(pm, p, s, 110);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            bg_panel(&mut cv, 0.0, 0.0, BASE_W, BASE_H, 16.0, p.bg);
             // horizon window
             let (hx, hy, hw, hh) = (76.0, 28.0, 208.0, 190.0);
             let win = rrect(hx, hy, hw, hh, 10.0);
-            cv.fill(&win, &solid((58, 138, 224), 1.0));
+            if !hit {
+                bg_panel(&mut cv, 0.0, 0.0, BASE_W, BASE_H, 16.0, p.bg);
+                cv.fill(&win, &solid((58, 138, 224), 1.0));
+                self.layer_save(cv.pm, key);
+            }
             if let (Some(mut mask), Some(wp)) = (Mask::new(cv.pm.width(), cv.pm.height()), win.clone()) {
                 mask.fill_path(&wp, FillRule::Winding, true, cv.tf);
                 let (cx, cy) = (hx + hw * 0.5, hy + hh * 0.5);
@@ -543,10 +761,11 @@ impl Gfx {
     }
 
     // ---------------- Plane variant 2: HUD ----------------
-    fn plane_hud(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn plane_hud(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let hd = p.heading.rem_euclid(360.0);
         let (cx, cy, ppd) = (180.0, 150.0, 3.0);
+        pm.fill(Color::TRANSPARENT); // all of this layout moves
         {
             let mut cv = Cv { pm, tf };
             let th = if p.att { -p.roll.to_radians() } else { 0.0 };
@@ -597,15 +816,20 @@ impl Gfx {
     }
 
     // ---------------- Helicopter variant 1: digital panel ----------------
-    fn heli_panel(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn heli_panel(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let hd = p.heading.rem_euclid(360.0);
+        let key = self.layer_key(pm, p, s, 121);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            bg_panel(&mut cv, 0.0, 30.0, BASE_W, 262.0, 16.0, p.bg);
-            bg_panel(&mut cv, 0.0, 0.0, BASE_W, 36.0, 10.0, p.bg);
+            if !hit {
+                bg_panel(&mut cv, 0.0, 30.0, BASE_W, 262.0, 16.0, p.bg);
+                bg_panel(&mut cv, 0.0, 0.0, BASE_W, 36.0, 10.0, p.bg);
+                cv.line(170.0, 60.0, 170.0, 276.0, &solid(WHITE, 0.10), 1.2);
+                self.layer_save(cv.pm, key);
+            }
             attitude(&mut cv, 82.0, 176.0, 62.0, if p.att { p.pitch } else { 0.0 }, if p.att { p.roll } else { 0.0 }, c0);
-            cv.line(170.0, 60.0, 170.0, 276.0, &solid(WHITE, 0.10), 1.2);
         }
         self.htape(pm, tf, s, hd, 6.0, 354.0, 2.0, 32.0, c0);
         self.tx(pm, s, "SPEED", 184.0, 66.0, 12.0, WHITE, 0.6, 0.0, 0, false);
@@ -621,30 +845,35 @@ impl Gfx {
     }
 
     // ---------------- Helicopter variant 2: bars ----------------
-    fn heli_bars(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn heli_bars(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let hd = p.heading.rem_euclid(360.0);
         let sf = (p.speed / p.gmax).clamp(0.0, 1.0);
         let alt_full = if p.alt_unit == "FT" { 5000.0 } else { 1500.0 };
         let af = (p.alt / alt_full).clamp(0.0, 1.0);
         let vf = (p.vs / p.vs_full).clamp(-1.0, 1.0);
+        let key = self.layer_key(pm, p, s, 122);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            bg_panel(&mut cv, 0.0, 0.0, BASE_W, 46.0, 12.0, p.bg);
-            bg_panel(&mut cv, 0.0, 54.0, 262.0, 244.0, 16.0, p.bg);
+            if !hit {
+                bg_panel(&mut cv, 0.0, 0.0, BASE_W, 46.0, 12.0, p.bg);
+                bg_panel(&mut cv, 0.0, 54.0, 262.0, 244.0, 16.0, p.bg);
+                for y in [128.0, 204.0, 270.0] {
+                    cv.fill(&rrect(16.0, y, 230.0, 10.0, 5.0), &solid(WHITE, 0.12)); // bar tracks
+                }
+                self.layer_save(cv.pm, key);
+            }
             let grad = |x0: f32, x1: f32| lin(x0, 0.0, x1, 0.0, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]);
             // speed bar
-            cv.fill(&rrect(16.0, 128.0, 230.0, 10.0, 5.0), &solid(WHITE, 0.12));
             if sf > 0.01 {
                 cv.fill(&rrect(16.0, 128.0, (230.0 * sf).max(10.0), 10.0, 5.0), &grad(16.0, 246.0));
             }
             // altitude bar
-            cv.fill(&rrect(16.0, 204.0, 230.0, 10.0, 5.0), &solid(WHITE, 0.12));
             if af > 0.01 {
                 cv.fill(&rrect(16.0, 204.0, (230.0 * af).max(10.0), 10.0, 5.0), &grad(16.0, 246.0));
             }
             // vertical speed bar (centre zero)
-            cv.fill(&rrect(16.0, 270.0, 230.0, 10.0, 5.0), &solid(WHITE, 0.12));
             if vf.abs() > 0.02 {
                 let (x0, w0) = if vf > 0.0 { (131.0, 115.0 * vf) } else { (131.0 + 115.0 * vf, -115.0 * vf) };
                 cv.fill(&rrect(x0, 270.0, w0.max(5.0), 10.0, 5.0), &solid(if vf > 0.0 { c0 } else { c1 }, 1.0));
@@ -667,27 +896,32 @@ impl Gfx {
     }
 
     // ---------------- Boat variant 1: digital ----------------
-    fn boat_digital(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn boat_digital(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let hd = p.heading.rem_euclid(360.0);
         let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
+        let key = self.layer_key(pm, p, s, 131);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            bg_panel(&mut cv, 0.0, 44.0, BASE_W, 252.0, 18.0, p.bg);
-            // waves
-            for (k, al) in [0.22f32, 0.14].into_iter().enumerate() {
-                let mut wb = PathBuilder::new();
-                let base = 256.0 + k as f32 * 8.0;
-                wb.move_to(14.0, 290.0);
-                for i in 0..=40 {
-                    let x = 14.0 + 332.0 * i as f32 / 40.0;
-                    wb.line_to(x, base + (i as f32 * 0.6 + k as f32 * 1.9).sin() * 4.0);
+            if !hit {
+                bg_panel(&mut cv, 0.0, 44.0, BASE_W, 252.0, 18.0, p.bg);
+                // waves
+                for (k, al) in [0.22f32, 0.14].into_iter().enumerate() {
+                    let mut wb = PathBuilder::new();
+                    let base = 256.0 + k as f32 * 8.0;
+                    wb.move_to(14.0, 290.0);
+                    for i in 0..=40 {
+                        let x = 14.0 + 332.0 * i as f32 / 40.0;
+                        wb.line_to(x, base + (i as f32 * 0.6 + k as f32 * 1.9).sin() * 4.0);
+                    }
+                    wb.line_to(346.0, 290.0);
+                    wb.close();
+                    if let Some(wp) = wb.finish() {
+                        cv.fill(&Some(wp), &solid(c0, al));
+                    }
                 }
-                wb.line_to(346.0, 290.0);
-                wb.close();
-                if let Some(wp) = wb.finish() {
-                    cv.fill(&Some(wp), &solid(c0, al));
-                }
+                self.layer_save(cv.pm, key);
             }
             // segmented speed bar
             let n = 36;
@@ -706,22 +940,27 @@ impl Gfx {
     }
 
     // ---------------- Boat variant 2: round dial ----------------
-    fn boat_round(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn boat_round(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let (cx, cy, r) = (180.0, 164.0, 124.0);
         let (a0, sweep) = (0.75 * PI, 1.5 * PI);
         let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
         let hd = p.heading.rem_euclid(360.0);
+        let key = self.layer_key(pm, p, s, 132);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            cv.fill(&rrect(cx - 56.0, 0.0, 112.0, 22.0, 11.0), &solid((0, 0, 0), 0.35 + 0.4 * p.bg));
-            cv.circle(cx, cy, r + 7.0, &solid((0, 0, 0), 0.25));
-            cv.circle(cx, cy, r + 3.0, &lin(0.0, cy - r, 0.0, cy + r, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]));
-            cv.circle(cx, cy, r, &lin(0.0, cy - r, 0.0, cy + r, vec![(0.0, color((14, 30, 44), 0.6 + 0.4 * p.bg)), (1.0, color((4, 12, 20), 0.75 + 0.25 * p.bg))]));
+            if !hit {
+                cv.fill(&rrect(cx - 56.0, 0.0, 112.0, 22.0, 11.0), &solid((0, 0, 0), 0.35 + 0.4 * p.bg));
+                cv.circle(cx, cy, r + 7.0, &solid((0, 0, 0), 0.25));
+                cv.circle(cx, cy, r + 3.0, &lin(0.0, cy - r, 0.0, cy + r, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]));
+                cv.circle(cx, cy, r, &lin(0.0, cy - r, 0.0, cy + r, vec![(0.0, color((14, 30, 44), 0.6 + 0.4 * p.bg)), (1.0, color((4, 12, 20), 0.75 + 0.25 * p.bg))]));
+                let track = arc(cx, cy, r * 0.88, a0, a0 + sweep);
+                cv.stroke(&track, &solid(WHITE, 0.10), 7.0, false);
+                self.layer_save(cv.pm, key);
+            }
             let n = 80;
             let upto = (fr * n as f32).ceil() as i32;
-            let track = arc(cx, cy, r * 0.88, a0, a0 + sweep);
-            cv.stroke(&track, &solid(WHITE, 0.10), 7.0, false);
             for i in 0..upto {
                 let t0 = i as f32 / n as f32;
                 let t1 = ((i + 1) as f32 / n as f32).min(fr);
@@ -759,16 +998,21 @@ impl Gfx {
     }
 
     // ---------------- Aircraft: plane ----------------
-    fn plane(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn plane(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let (cx, cy, r) = (116.0, 178.0, 96.0);
         let (a0, sweep) = (0.75 * PI, 1.5 * PI);
         let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
         let hd = p.heading.rem_euclid(360.0);
+        let key = self.layer_key(pm, p, s, 100);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            bg_panel(&mut cv, 0.0, 54.0, BASE_W, 244.0, 18.0, p.bg);
-            bg_panel(&mut cv, 0.0, 0.0, BASE_W, 46.0, 12.0, p.bg);
+            if !hit {
+                bg_panel(&mut cv, 0.0, 54.0, BASE_W, 244.0, 18.0, p.bg);
+                bg_panel(&mut cv, 0.0, 0.0, BASE_W, 46.0, 12.0, p.bg);
+                self.layer_save(cv.pm, key);
+            }
             // heading tape
             let (tx0, tx1, tc) = (16.0, 344.0, 180.0);
             let k = (tx1 - tx0) / 90.0;
@@ -851,16 +1095,22 @@ impl Gfx {
     }
 
     // ---------------- Aircraft: helicopter ----------------
-    fn heli(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn heli(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let (cx, cy, r) = (180.0, 150.0, 112.0);
         let hd = p.heading.rem_euclid(360.0);
         let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
+        let key = self.layer_key(pm, p, s, 120);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            cv.circle(cx, cy, r + 8.0, &solid((0, 0, 0), 0.22));
-            cv.circle(cx, cy, r + 3.0, &lin(0.0, cy - r, 0.0, cy + r, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]));
-            cv.circle(cx, cy, r, &solid((8, 10, 14), 0.55 + 0.45 * p.bg));
+            if !hit {
+                cv.circle(cx, cy, r + 8.0, &solid((0, 0, 0), 0.22));
+                cv.circle(cx, cy, r + 3.0, &lin(0.0, cy - r, 0.0, cy + r, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]));
+                cv.circle(cx, cy, r, &solid((8, 10, 14), 0.55 + 0.45 * p.bg));
+                cv.fill(&rrect(6.0, 40.0, 12.0, 220.0, 6.0), &solid(WHITE, 0.12)); // speed bar track
+                self.layer_save(cv.pm, key);
+            }
             // rotating compass ticks (heading up)
             for b in (0..360).step_by(10) {
                 let a = (b as f32 - hd - 90.0).to_radians();
@@ -877,7 +1127,6 @@ impl Gfx {
             let tri = tri.finish();
             cv.fill(&tri, &solid(c0, 1.0));
             // speed bar (left) and vertical speed bar (right)
-            cv.fill(&rrect(6.0, 40.0, 12.0, 220.0, 6.0), &solid(WHITE, 0.12));
             if fr > 0.01 {
                 let hgt = (220.0 * fr).max(12.0);
                 cv.fill(&rrect(6.0, 40.0 + 220.0 - hgt, 12.0, hgt, 6.0), &lin(0.0, 260.0, 0.0, 40.0, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]));
@@ -910,11 +1159,13 @@ impl Gfx {
     }
 
     // ---------------- Boat ----------------
-    fn boat(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn boat(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let (cx, cy, r) = (180.0, 196.0, 140.0);
         let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
         let hd = p.heading.rem_euclid(360.0);
+        let key = self.layer_key(pm, p, s, 130);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
             // base plate (half disc from bands) + rim
@@ -929,11 +1180,14 @@ impl Gfx {
             pb.line_to(cx - r - 8.0, cy + 96.0);
             pb.close();
             let plate = pb.finish();
-            cv.fill(&plate, &lin(0.0, cy - r, 0.0, cy + 96.0, vec![(0.0, color((24, 30, 40), 0.55 + 0.45 * p.bg)), (1.0, color((4, 8, 12), 0.75 + 0.25 * p.bg))]));
-            cv.stroke(&plate, &solid(WHITE, 0.12), 1.2, false);
+            if !hit {
+                cv.fill(&plate, &lin(0.0, cy - r, 0.0, cy + 96.0, vec![(0.0, color((24, 30, 40), 0.55 + 0.45 * p.bg)), (1.0, color((4, 8, 12), 0.75 + 0.25 * p.bg))]));
+                cv.stroke(&plate, &solid(WHITE, 0.12), 1.2, false);
+                let track = arc(cx, cy, r - 14.0, PI, 2.0 * PI);
+                cv.stroke(&track, &solid(WHITE, 0.14), 10.0, true);
+                self.layer_save(cv.pm, key);
+            }
             let _ = rimp;
-            let track = arc(cx, cy, r - 14.0, PI, 2.0 * PI);
-            cv.stroke(&track, &solid(WHITE, 0.14), 10.0, true);
             let n = 70;
             let upto = (fr * n as f32).ceil() as i32;
             for i in 0..upto {
@@ -975,16 +1229,15 @@ impl Gfx {
     }
 
     // ---------------- Most Wanted dial ----------------
-    fn dial(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    /// The parts of the dial that only change with size / colours / skin.
+    fn dial_static(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let r = 140.0;
         let (cx, cy) = (BASE_W * 0.5, BASE_H * 0.5);
         let (a0, sweep) = (0.75 * PI, 1.5 * PI);
-        let rv = p.rev.clamp(0.0, 1.0);
-        let in_red = rv > 0.78;
         {
             let mut cv = Cv { pm, tf };
-            if let Some(face) = if p.skin { self.face.clone() } else { None } {
+            if let Some(face) = if p.skin { self.face.as_ref() } else { None } {
                 let k = 2.0 * r / face.width() as f32;
                 let t = Transform::from_scale(k, k).post_translate(cx - r, cy - r).post_concat(tf);
                 cv.pm.draw_pixmap(0, 0, face.as_ref(), &PixmapPaint::default(), t, None);
@@ -1034,14 +1287,28 @@ impl Gfx {
                 self.tx(pm, s, &i.to_string(), cx + a.cos() * r * 0.70, cy + a.sin() * r * 0.70 + 6.0, 16.0, if red { RED } else { WHITE }, 0.9, 0.0, 1, false);
             }
         }
+    }
+
+    fn dial(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
+        let key = self.layer_key(pm, p, s, 0);
+        if !self.layer_load(pm, &key) {
+            self.dial_static(pm, tf, p, s);
+            self.layer_save(pm, key);
+        }
+        let (c0, _) = p.accent;
+        let r = 140.0;
+        let (cx, cy) = (BASE_W * 0.5, BASE_H * 0.5);
+        let (a0, sweep) = (0.75 * PI, 1.5 * PI);
+        let rv = p.rev.clamp(0.0, 1.0);
+        let in_red = rv > 0.78;
         // needle
         let an = a0 + sweep * rv;
         let ncol = if in_red { RED } else { c0 };
         {
             let mut cv = Cv { pm, tf };
-            if let Some(nd) = if p.skin { self.needle.clone() } else { None } {
-                let k = 2.0 * r / nd.height() as f32;
-                let t = Transform::from_translate(-(nd.width() as f32) * 0.5, -(nd.height() as f32) * 0.5)
+            if let Some((nd, ox, oy, fw, fh)) = if p.skin { self.needle_crop.as_ref() } else { None } {
+                let k = 2.0 * r / fh;
+                let t = Transform::from_translate(-fw * 0.5 + ox, -fh * 0.5 + oy)
                     .post_scale(k, k)
                     .post_concat(Transform::from_rotate((an + PI * 0.5).to_degrees()))
                     .post_translate(cx, cy)
@@ -1079,28 +1346,33 @@ impl Gfx {
     }
 
     // ---------------- Horizon ----------------
-    fn horizon(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn horizon(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let (x, y, w, h) = (0.0, 62.0, BASE_W, 214.0);
         let rv = p.rev.clamp(0.0, 1.0);
+        let key = self.layer_key(pm, p, s, 1);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            let panel = rrect(x, y, w, h, 18.0);
-            cv.fill(&rrect(x + 2.0, y + 4.0, w, h, 18.0), &solid((0, 0, 0), 0.25));
-            let bg = lin(0.0, y, 0.0, y + h, vec![(0.0, color((24, 28, 38), 0.55 + 0.45 * p.bg)), (1.0, color((6, 8, 12), 0.70 + 0.30 * p.bg))]);
-            cv.fill(&panel, &bg);
-            cv.stroke(&panel, &solid(WHITE, 0.12), 1.2, false);
-            let top = rrect(x + 14.0, y + 1.0, w - 28.0, 4.0, 2.0);
-            cv.fill(&top, &lin(x, 0.0, x + w, 0.0, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]));
-            // gear box
-            if p.gear != i32::MIN {
-                let gb = rrect(w - 80.0, y + 28.0, 58.0, 74.0, 10.0);
-                cv.fill(&gb, &solid((0, 0, 0), 0.35));
-                cv.stroke(&gb, &lin(0.0, y, 0.0, y + h, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]), 2.0, false);
-            }
-            // rev bar
             let (bx, by, bw, bh) = (22.0, y + h - 40.0, w - 44.0, 14.0);
-            cv.fill(&rrect(bx, by, bw, bh, 7.0), &solid(WHITE, 0.12));
+            if !hit {
+                let panel = rrect(x, y, w, h, 18.0);
+                cv.fill(&rrect(x + 2.0, y + 4.0, w, h, 18.0), &solid((0, 0, 0), 0.25));
+                let bg = lin(0.0, y, 0.0, y + h, vec![(0.0, color((24, 28, 38), 0.55 + 0.45 * p.bg)), (1.0, color((6, 8, 12), 0.70 + 0.30 * p.bg))]);
+                cv.fill(&panel, &bg);
+                cv.stroke(&panel, &solid(WHITE, 0.12), 1.2, false);
+                let top = rrect(x + 14.0, y + 1.0, w - 28.0, 4.0, 2.0);
+                cv.fill(&top, &lin(x, 0.0, x + w, 0.0, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]));
+                // gear box
+                if p.gear != i32::MIN {
+                    let gb = rrect(w - 80.0, y + 28.0, 58.0, 74.0, 10.0);
+                    cv.fill(&gb, &solid((0, 0, 0), 0.35));
+                    cv.stroke(&gb, &lin(0.0, y, 0.0, y + h, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]), 2.0, false);
+                }
+                // rev bar track
+                cv.fill(&rrect(bx, by, bw, bh, 7.0), &solid(WHITE, 0.12));
+                self.layer_save(cv.pm, key);
+            }
             if rv > 0.01 {
                 let fw = (bw * rv).max(bh);
                 let fill = rrect(bx, by, fw, bh, 7.0);
@@ -1121,17 +1393,22 @@ impl Gfx {
     }
 
     // ---------------- Minimal ----------------
-    fn minimal(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn minimal(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let (x, y, w, h) = (0.0, 150.0, BASE_W, 124.0);
         let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
+        let key = self.layer_key(pm, p, s, 2);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            let panel = rrect(x, y, w, h, 14.0);
-            cv.fill(&panel, &lin(0.0, y, 0.0, y + h, vec![(0.0, color((24, 28, 38), 0.55 + 0.45 * p.bg)), (1.0, color((6, 8, 12), 0.70 + 0.30 * p.bg))]));
-            cv.stroke(&panel, &solid(WHITE, 0.12), 1.2, false);
             let (bx, by, bw, bh) = (18.0, y + h - 30.0, w - 36.0, 10.0);
-            cv.fill(&rrect(bx, by, bw, bh, 5.0), &solid(WHITE, 0.12));
+            if !hit {
+                let panel = rrect(x, y, w, h, 14.0);
+                cv.fill(&panel, &lin(0.0, y, 0.0, y + h, vec![(0.0, color((24, 28, 38), 0.55 + 0.45 * p.bg)), (1.0, color((6, 8, 12), 0.70 + 0.30 * p.bg))]));
+                cv.stroke(&panel, &solid(WHITE, 0.12), 1.2, false);
+                cv.fill(&rrect(bx, by, bw, bh, 5.0), &solid(WHITE, 0.12));
+                self.layer_save(cv.pm, key);
+            }
             if fr > 0.01 {
                 cv.fill(&rrect(bx, by, (bw * fr).max(bh), bh, 5.0), &lin(bx, 0.0, bx + bw, 0.0, vec![(0.0, color(c0, 1.0)), (1.0, color(c1, 1.0))]));
             }
@@ -1148,29 +1425,34 @@ impl Gfx {
     }
 
     // ---------------- Sport arc ----------------
-    fn sport(&mut self, pm: &mut Pixmap, tf: Transform, p: &Params, s: f32) {
+    fn sport(&mut self, pm: &mut PixmapMut<'_>, tf: Transform, p: &Params, s: f32) {
         let (c0, c1) = p.accent;
         let r = 122.0;
         let (cx, cy) = (BASE_W * 0.5, BASE_H * 0.54);
         let (a0, sweep) = (0.75 * PI, 1.5 * PI);
         let fr = (p.speed / p.gmax).clamp(0.0, 1.0);
+        let key = self.layer_key(pm, p, s, 3);
+        let hit = self.layer_load(pm, &key);
         {
             let mut cv = Cv { pm, tf };
-            let mut disc = Paint::default();
-            disc.anti_alias = true;
-            if let Some(sh) = RadialGradient::new(
-                pt(cx, cy),
-                pt(cx, cy),
-                r,
-                vec![GradientStop::new(0.0, color((10, 12, 18), 0.35 + 0.55 * p.bg)), GradientStop::new(1.0, color((0, 0, 0), 0.35 + 0.55 * p.bg))],
-                SpreadMode::Pad,
-                Transform::identity(),
-            ) {
-                disc.shader = sh;
+            if !hit {
+                let mut disc = Paint::default();
+                disc.anti_alias = true;
+                if let Some(sh) = RadialGradient::new(
+                    pt(cx, cy),
+                    pt(cx, cy),
+                    r,
+                    vec![GradientStop::new(0.0, color((10, 12, 18), 0.35 + 0.55 * p.bg)), GradientStop::new(1.0, color((0, 0, 0), 0.35 + 0.55 * p.bg))],
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                ) {
+                    disc.shader = sh;
+                }
+                cv.circle(cx, cy, r - 6.0, &disc);
+                let track = arc(cx, cy, r, a0, a0 + sweep);
+                cv.stroke(&track, &solid(WHITE, 0.14), 14.0, true);
+                self.layer_save(cv.pm, key);
             }
-            cv.circle(cx, cy, r - 6.0, &disc);
-            let track = arc(cx, cy, r, a0, a0 + sweep);
-            cv.stroke(&track, &solid(WHITE, 0.14), 14.0, true);
             // gradient fill from small segments
             let n = 90;
             let upto = (fr * n as f32).ceil() as i32;

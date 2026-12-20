@@ -1,6 +1,13 @@
 # Changelog
 
 ## 2.9.0
+- **Much lower CPU and memory use** (the HUD looks exactly the same, checked pixel for pixel):
+  - Each style's static parts (dial face, rim, ticks, panels, tracks) are drawn once and reused, instead of 30 times a second: about 4x less drawing work on average, about 8x for the default skinned dial.
+  - Frames that would look the same as the last one (parked, steady speed) are neither drawn nor sent to Windows.
+  - Drawn straight into the overlay window's bitmap (one full-size buffer and a copy per frame fewer); the dial skin is no longer copied every frame and the needle image is trimmed to its visible pixels.
+  - Only the characters the HUD uses are loaded from the Windows font: about 1 MB instead of 15-20 MB.
+  - The dial skin images are only decoded while the dial style uses them; after 10 s hidden the drawing buffers are freed, and the hidden overlay wakes 10 times a second instead of 30.
+  - On foot (with "only in vehicles"), none of the pause / phone / radio / engine checks run; Menyoo lookups are cached, and the engine and radio-wheel checks are throttled.
 - The smooth overlay now draws at **30 Hz** (was about 125 Hz), cutting its CPU use to roughly a quarter.
 - **50 designer dial skins** (selector now 0-58): Classic Cluster, Retro Muscle, Carbon GT, Neon Grid, Track Day, Rally, Amber Dash, Ice Blue, Brushed Steel, Sunset Drive, then Alpine Night to Studio White. Each has its own face and needle PNG embedded in the DLL; 1024px copies are in `skins/`. Saved skin ids above 8 are restored.
 - **Eight new digital road styles** (Road vehicle style 0-11): Ribbon, Half arc, Seven-segment, Hyper LED, PRND minimal, Rev ring, Dot matrix, Dual pane.
