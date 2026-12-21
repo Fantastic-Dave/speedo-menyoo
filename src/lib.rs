@@ -47,7 +47,7 @@ pub(crate) static SKIN_ID: AtomicU32 = AtomicU32::new(0);
 pub(crate) static USE_SKIN: AtomicBool = AtomicBool::new(true);
 pub(crate) static HIDE_UI: AtomicBool = AtomicBool::new(true);
 static HIDE_ENGINE_OFF: AtomicBool = AtomicBool::new(true);
-/// Last engine read, for diagnostics: 0 unknown, 1 on, 2 off.
+/// Last engine read, for diagnostics: 0 unknown, 1 on, 2 off, 3 flag off but RPM running, 4 flag off, no RPM.
 static ENGINE_STATE: AtomicU32 = AtomicU32::new(0);
 static UI_BLOCKED: AtomicBool = AtomicBool::new(false);
 static USE_WIN: AtomicBool = AtomicBool::new(true);
@@ -341,6 +341,9 @@ fn rva(ctx: &PluginContext, key: &'static str) -> Option<u64> {
     v
 }
 
+/// Below this gearbox RPM (0-1 scale) a car whose engine flag reads off is taken as really off.
+const ENGINE_OFF_RPM: f32 = 0.05;
+
 /// The last engine-state read, re-read at most this often (it changes when the player turns the key).
 const ENGINE_EVERY: Duration = Duration::from_millis(250);
 static ENGINE_READ: Mutex<Option<(u64, Instant, Option<bool>)>> = Mutex::new(None);
@@ -583,9 +586,23 @@ fn update(ctx: PluginContext) {
         blocked = radio;
     }
     if let Some(v) = in_veh {
+        // The engine flag alone isn't trusted (on some game builds it isn't set while the engine runs, which hid the
+        // HUD for good in 2.8.0-2.9.0): "off" only counts when the gearbox also reads the engine as stopped. If the
+        // RPM can't be read (aircraft, boats, unknown builds) the HUD stays visible.
         let eng = engine_running_cached(&ctx, v);
-        ENGINE_STATE.store(match eng { None => 0, Some(true) => 1, Some(false) => 2 }, Relaxed);
-        if !blocked && HIDE_ENGINE_OFF.load(Relaxed) && eng == Some(false) {
+        let rpm = read_real_gear(&ctx, v).map(|(r, _)| r);
+        let off = eng == Some(false) && rpm.is_some_and(|r| r < ENGINE_OFF_RPM);
+        ENGINE_STATE.store(
+            match (eng, rpm) {
+                (None, _) => 0,
+                (Some(false), Some(r)) if r < ENGINE_OFF_RPM => 2,
+                (Some(false), Some(_)) => 3,
+                (Some(false), None) => 4,
+                _ => 1,
+            },
+            Relaxed,
+        );
+        if !blocked && HIDE_ENGINE_OFF.load(Relaxed) && off {
             blocked = true;
         }
     }
@@ -1006,7 +1023,13 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
             format!(
                 "Hide when engine off: {} | engine: {}",
                 if HIDE_ENGINE_OFF.load(Relaxed) { "on" } else { "off" },
-                ["unknown (can't be read - HUD stays visible)", "running", "off"][ENGINE_STATE.load(Relaxed).min(2) as usize]
+                [
+                    "unknown (can't be read - HUD stays visible)",
+                    "running",
+                    "off (flag off, RPM zero)",
+                    "running (flag reads off but the RPM says running - flag ignored)",
+                    "flag reads off but no RPM to confirm - HUD stays visible",
+                ][ENGINE_STATE.load(Relaxed).min(4) as usize]
             ),
             format!(
                 "Version {} | auto update {} | {}",

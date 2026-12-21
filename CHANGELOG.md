@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.9.1
+- **Fix: the speedometer could stay hidden in every vehicle** (since 2.8.0) while the plugin showed as active. **Hide when engine is off** trusted the engine flag alone, which on some game builds isn't set while the engine runs. The engine now only counts as off when the flag says so *and* the gearbox RPM is zero; if the RPM can't be read the HUD stays visible.
+- Run diagnostics shows when the engine flag disagrees with the RPM.
+
 ## 2.9.0
 - **Much lower CPU and memory use** (the HUD looks exactly the same, checked pixel for pixel):
   - Each style's static parts (dial face, rim, ticks, panels, tracks) are drawn once and reused, instead of 30 times a second: about 4x less drawing work on average, about 8x for the default skinned dial.

@@ -73,7 +73,7 @@ Menyoo menu -> **Plugins -> Speedometer**:
 | Show speedometer | Master on/off |
 | Hide in pause menu / phone | On (default) = hidden while the pause menu / map / phone / phone camera is open |
 | Hide when radio wheel is open / D-Pad held | On (default) = hidden while the radio wheel is open (the game's UI check), while **any D-Pad button** is held in a vehicle (controller), or while the radio key is held (keyboard; a quick tap to skip a station doesn't hide it) |
-| Hide when engine is off | On (default) = hidden while the vehicle's engine is switched off. If the engine state can't be read on your game build the HUD stays visible (Run diagnostics shows `engine: unknown`) |
+| Hide when engine is off | On (default) = hidden while the vehicle's engine is switched off (the engine flag reads off *and* the gearbox RPM is zero). If either can't be read on your game build the HUD stays visible; Run diagnostics shows the engine state |
 | Radio wheel key (0-8) | Keyboard key you hold for the radio wheel: 0 Q (default), 1 E, 2 R, 3 T, 4 Z, 5 X, 6 C, 7 V, 8 off (controller only). Set it to match your game's key binding |
 | Only show in vehicle | On = only while driving (default). Off = also on foot |
 | Road vehicle style | 0 Most Wanted dial, 1 Horizon digital, 2 Minimal bar, 3 Sport arc, 4-11 digital styles (see Digital styles) |
