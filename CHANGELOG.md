@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.9.2
+- **Fix: the speedometer still needed Hide when engine is off toggled to show in a car.** The engine state is now read where Menyoo's own engine toggle reads it (the engine component, not the lights component), and the HUD only hides for engine off when the engine flag has been seen running in this vehicle, now reads off, and the vehicle is standing still with zero RPM. A flag that never reads running keeps the HUD visible.
+
 ## 2.9.1
 - **Fix: the speedometer could stay hidden in every vehicle** (since 2.8.0) while the plugin showed as active. **Hide when engine is off** trusted the engine flag alone, which on some game builds isn't set while the engine runs. The engine now only counts as off when the flag says so *and* the gearbox RPM is zero; if the RPM can't be read the HUD stays visible.
 - Run diagnostics shows when the engine flag disagrees with the RPM.

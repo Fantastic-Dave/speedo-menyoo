@@ -47,7 +47,7 @@ pub(crate) static SKIN_ID: AtomicU32 = AtomicU32::new(0);
 pub(crate) static USE_SKIN: AtomicBool = AtomicBool::new(true);
 pub(crate) static HIDE_UI: AtomicBool = AtomicBool::new(true);
 static HIDE_ENGINE_OFF: AtomicBool = AtomicBool::new(true);
-/// Last engine read, for diagnostics: 0 unknown, 1 on, 2 off, 3 flag off but RPM running, 4 flag off, no RPM.
+/// Last engine read, for diagnostics: 0 unknown, 1 on, 2 off (hidden), 3 flag off but never seen on, 4 flag off but moving / RPM.
 static ENGINE_STATE: AtomicU32 = AtomicU32::new(0);
 static UI_BLOCKED: AtomicBool = AtomicBool::new(false);
 static USE_WIN: AtomicBool = AtomicBool::new(true);
@@ -341,6 +341,11 @@ fn rva(ctx: &PluginContext, key: &'static str) -> Option<u64> {
     v
 }
 
+/// Above this speed (m/s, about 7 km/h) the HUD never hides for engine off: a rolling vehicle is worth a speedometer.
+const ENGINE_OFF_MAX_SPEED: f32 = 2.0;
+/// Vehicle, and whether its engine flag has read "on" since the player got in.
+static ENGINE_SEEN_ON: Mutex<(u64, bool)> = Mutex::new((0, false));
+
 /// Below this gearbox RPM (0-1 scale) a car whose engine flag reads off is taken as really off.
 const ENGINE_OFF_RPM: f32 = 0.05;
 
@@ -427,7 +432,8 @@ fn engine_running(ctx: &PluginContext, veh: u64) -> Option<bool> {
     if ent_id == 0 {
         return None;
     }
-    for key in ["get_veh_lights_comp", "fn_get_veh_lights_comp", "get_veh_engine_comp", "fn_get_veh_engine_comp"] {
+    // the engine component first: that is where Menyoo's own engine toggle reads and sets this flag
+    for key in ["get_veh_engine_comp", "fn_get_veh_engine_comp", "get_veh_lights_comp", "fn_get_veh_lights_comp"] {
         let Some(rva) = rva(ctx, key).filter(|&r| r != 0) else { continue };
         let f: extern "system" fn(u32) -> u64 = unsafe { std::mem::transmute((base + rva) as usize) };
         let comp = f(ent_id);
@@ -589,16 +595,29 @@ fn update(ctx: PluginContext) {
         // The engine flag alone isn't trusted (on some game builds it isn't set while the engine runs, which hid the
         // HUD for good in 2.8.0-2.9.0): "off" only counts when the gearbox also reads the engine as stopped. If the
         // RPM can't be read (aircraft, boats, unknown builds) the HUD stays visible.
+        // It only counts as off once the flag has been seen "on" in this vehicle (so the flag is known to work
+        // for it), and while the vehicle is standing still: a flag that never reads on keeps the HUD visible.
         let eng = engine_running_cached(&ctx, v);
         let rpm = read_real_gear(&ctx, v).map(|(r, _)| r);
-        let off = eng == Some(false) && rpm.is_some_and(|r| r < ENGINE_OFF_RPM);
+        let moving = ST.lock().map(|st| st.veh == v && st.speed > ENGINE_OFF_MAX_SPEED).unwrap_or(false);
+        let seen_on = {
+            let mut g = ENGINE_SEEN_ON.lock().unwrap_or_else(|e| e.into_inner());
+            if g.0 != v {
+                *g = (v, false);
+            }
+            if eng == Some(true) {
+                g.1 = true;
+            }
+            g.1
+        };
+        let off = eng == Some(false) && seen_on && !moving && rpm.is_none_or(|r| r < ENGINE_OFF_RPM);
         ENGINE_STATE.store(
-            match (eng, rpm) {
-                (None, _) => 0,
-                (Some(false), Some(r)) if r < ENGINE_OFF_RPM => 2,
-                (Some(false), Some(_)) => 3,
-                (Some(false), None) => 4,
-                _ => 1,
+            match eng {
+                None => 0,
+                Some(true) => 1,
+                Some(false) if off => 2,
+                Some(false) if !seen_on => 3,
+                Some(false) => 4,
             },
             Relaxed,
         );
@@ -1026,9 +1045,9 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
                 [
                     "unknown (can't be read - HUD stays visible)",
                     "running",
-                    "off (flag off, RPM zero)",
-                    "running (flag reads off but the RPM says running - flag ignored)",
-                    "flag reads off but no RPM to confirm - HUD stays visible",
+                    "off (flag went from on to off, vehicle stopped)",
+                    "flag reads off but has never read on in this vehicle - flag ignored, HUD stays visible",
+                    "flag reads off, but the vehicle is moving or the RPM says running - HUD stays visible",
                 ][ENGINE_STATE.load(Relaxed).min(4) as usize]
             ),
             format!(
